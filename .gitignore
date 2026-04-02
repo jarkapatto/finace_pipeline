@@ -1,0 +1,11 @@
+# ละเว้นโฟลเดอร์ environment
+venv/
+.venv/
+env/
+
+# ละเว้นไฟล์เก็บความลับ
+.env
+
+# ละเว้นไฟล์ขยะของ Python
+__pycache__/
+*.pyc

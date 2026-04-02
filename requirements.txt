@@ -1,0 +1,7 @@
+pytesseract
+pdfplumber
+pandas
+pdf2image
+groq
+openpyxl
+python-dotenv
