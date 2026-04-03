@@ -68,61 +68,68 @@ def parse_data_with_groq(raw_text):
         return {"error": str(e)}
 
 def append_to_bank_account(data):
-    """เพิ่มข้อมูลลงในคอลัมน์ที่กำหนดของ bankac.xlsx"""
     book = load_workbook(EXCEL_FILE)
-    sheet = book.active # หรือใช้ book['ชีต1']
-    
+    sheet = book.active
     new_row = sheet.max_row + 1
     
-    # หยอดตามโครงสร้าง bankac.xlsx: B=วันที่, D=เลขที่พิมพ์, F=รายละเอียด, H=จำนวนเงิน
-    sheet.cell(row=new_row, column=1).value = data.get('date')          # วันที่สั่งจ่าย
-    sheet.cell(row=new_row, column=5).value = data.get('invoice_no')    # เลขที่พิมพ์
-    sheet.cell(row=new_row, column=7).value = data.get('company_name')  # รายละเอียด
-    sheet.cell(row=new_row, column=8).value = data.get('total_amount')  # จำนวนเงิน
+    # หยอดข้อมูล 1-8 (A-H) ตามที่พิมพ์มาจากหน้าเว็บ
+    sheet.cell(row=new_row, column=1).value = data.get('pay_date')      # A
+    sheet.cell(row=new_row, column=2).value = data.get('date')          # B
+    sheet.cell(row=new_row, column=3).value = data.get('ac_no')         # C
+    sheet.cell(row=new_row, column=4).value = data.get('invoice_no')    # D
+    sheet.cell(row=new_row, column=5).value = data.get('pv')            # E
+    sheet.cell(row=new_row, column=6).value = data.get('company_name')  # F
+    sheet.cell(row=new_row, column=7).value = data.get('receiver')      # G
+    sheet.cell(row=new_row, column=8).value = data.get('total_amount')  # H
     
     book.save(EXCEL_FILE)
 
 # --- ส่วนการรัน Pipeline ตลอดเวลา ---
-print("🚀 ระบบ Pipeline (Groq + Tesseract) เริ่มทำงาน...")
-print("กรุณาลากไฟล์ PDF ใส่โฟลเดอร์ 01_Inbox")
+if __name__ == "__main__":
+    print("🚀 ระบบ Pipeline (Groq + Tesseract) เริ่มทำงาน...")
+    print("กรุณาลากไฟล์ PDF ใส่โฟลเดอร์ 01_Inbox")
 
-while True:
-    # หาไฟล์ใน Inbox
-    files = [f for f in os.listdir('01_Inbox') if f.lower().endswith('.pdf')]
-    
-    for filename in files:
-        inbox_path = os.path.join('01_Inbox', filename)
-        proc_path = os.path.join('02_Processing', filename)
+    while True:
+        # หาไฟล์ใน Inbox
+        files = [f for f in os.listdir('01_Inbox') if f.lower().endswith('.pdf')]
         
-        try:
-            # 1. ย้ายไฟล์เข้า Processing เพื่อเริ่มทำงาน
-            shutil.move(inbox_path, proc_path)
-            print(f"🔄 กำลังประมวลผล: {filename}")
+        for filename in files:
+            inbox_path = os.path.join('01_Inbox', filename)
+            proc_path = os.path.join('02_Processing', filename)
             
-            # 2. สกัดข้อความ
-            raw_text = get_text_from_any_pdf(proc_path)
-            
-            # 3. ให้ AI วิเคราะห์ข้อมูล
-            extracted_data = parse_data_with_groq(raw_text)
-            
-            if extracted_data:
-                # 4. บันทึกลง Excel (Append ต่อท้าย)
-                append_to_bank_account(extracted_data)
+            try:
+                # 1. ย้ายไฟล์เข้า Processing เพื่อเริ่มทำงาน
+                shutil.move(inbox_path, proc_path)
+                print(f"🔄 กำลังประมวลผล: {filename}")
                 
-                # 5. ย้ายไป Done เมื่อเสร็จ
-                shutil.move(proc_path, os.path.join('03_Done', filename))
-                print(f"✅ บันทึกสำเร็จ: {filename}")
-            else:
-                raise Exception("AI could not extract data")
+                # 2. สกัดข้อความ
+                raw_text = get_text_from_any_pdf(proc_path)
+                
+                # 3. ให้ AI วิเคราะห์ข้อมูล
+                extracted_data = parse_data_with_groq(raw_text)
+                
+                if extracted_data:
+                    # 4. บันทึกลง Excel (Append ต่อท้าย)
+                    append_to_bank_account(extracted_data)
+                    
+                    # 5. ย้ายไป Done เมื่อเสร็จ
+                    shutil.move(proc_path, os.path.join('03_Done', filename))
+                    print(f"✅ บันทึกสำเร็จ: {filename}")
+                else:
+                    raise Exception("AI could not extract data")
 
-            # พักสักครู่เพื่อป้องกัน Rate Limit ของ Groq
-            time.sleep(2)
+                # พักสักครู่เพื่อป้องกัน Rate Limit ของ Groq
+                time.sleep(2)
 
-        except Exception as e:
-            print(f"❌ เกิดข้อผิดพลาดที่ไฟล์ {filename}: {e}")
-            # ย้ายไฟล์ที่มีปัญหาไปโฟลเดอร์ Error
-            if os.path.exists(proc_path):
-                shutil.move(proc_path, os.path.join('04_Error', filename))
+            except Exception as e:
+                print(f"❌ เกิดข้อผิดพลาดที่ไฟล์ {filename}: {e}")
+                # ย้ายไฟล์ที่มีปัญหาไปโฟลเดอร์ Error
+                if os.path.exists(proc_path):
+                    shutil.move(proc_path, os.path.join('04_Error', filename))
 
-    # ตรวจสอบ Inbox ทุกๆ 5 วินาที
-    time.sleep(5)
+        # ตรวจสอบ Inbox ทุกๆ 5 วินาที
+        time.sleep(5)
+
+def update_excel_file(df):
+    """บันทึก DataFrame กลับลงในไฟล์ Excel (ทับไฟล์เดิม)"""
+    df.to_excel(EXCEL_FILE, index=False)
