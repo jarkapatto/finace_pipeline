@@ -4,4 +4,6 @@ pandas
 pdf2image
 groq
 openpyxl
-python-dotenv
+python-dotenvpy
+streamlit
+google-generativeai

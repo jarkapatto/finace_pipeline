@@ -8,12 +8,15 @@ import pandas as pd
 from pdf2image import convert_from_path
 from groq import Groq
 from openpyxl import load_workbook
-from dotenv import load_dotenv
+import google.generativeai as genai
+
 
 # 1. ตั้งค่า Path และ API Key
-pytesseract.pytesseract.tesseract_cmd = os.getenv("TESSERACT_PATH")
-load_dotenv()
-client = Groq(api_key=os.environ.get("GROQ_API_KEY"))
+'''pytesseract.pytesseract.tesseract_cmd = r'C:/Program Files/Tesseract-OCR/tesseract.exe'
+client = Groq(api_key=os.getenv("GROQ_API_KEY"))'''
+
+
+genai.configure(api_key=os.getenv("GOOGLE_API_KEY"))
 EXCEL_FILE = "finaceac.xlsx"
 
 # สร้างโฟลเดอร์ถ้ายังไม่มี
@@ -33,60 +36,91 @@ def get_text_from_any_pdf(file_path):
     
     return text.encode('utf-8', 'ignore').decode('utf-8')
 
-def parse_data_with_groq(raw_text):
-    if not raw_text.strip():
-        return {"invoice_no": None, "date": None, "company_name": None, "total_amount": 0}
-
-    # ปรับ Prompt เพื่อจัดการ Outliner อย่าง BR6900131
-    prompt = f"""
-    วิเคราะห์ข้อความจากใบแจ้งหนี้/ใบวางบิล และสกัดข้อมูลเป็น JSON ตามเงื่อนไขที่เคร่งครัดดังนี้:
-
-    1. **invoice_no (เลขที่พิมพ์):** - ให้ดึงเฉพาะเลขที่อยู่ 'มุมขวาบนสุด' ของเอกสารเท่านั้น (เช่น BR6900131)
-    - ห้ามดึงเลขที่จากตารางรายการเด็ดขาด
-
-    2. **date (วันที่สั่งจ่าย):** - ให้ดึงวันที่ที่อยู่คู่กับ invoice_no ในโซน 'มุมขวาบนสุด' เท่านั้น
-
-    3. **company_name (รายละเอียด):** - นี่คือส่วนที่สำคัญที่สุด: ให้มองหาชื่อบริษัทหรือชื่อบัญชีที่อยู่ 'โซนล่างสุด' ของเอกสาร
-    - มักจะอยู่ใกล้กับคำว่า 'หมายเหตุ', 'ชื่อบัญชี', หรือ 'เลขที่บัญชี'
-    - ตัวอย่าง: ในไฟล์ BR ให้ข้ามชื่อที่หัวกระดาษ และไปดึงชื่อ 'บจก. อินแกรมไมโคร (ประเทศไทย) ขอนแก่น' ที่อยู่ด้านล่างมาแทน
-
-    4. **total_amount (จำนวนเงิน):** - ยอดเงินรวมสุทธิ (Grand Total) ที่เป็นตัวเลข float เท่านั้น
-
-    Text to analyze:
-    {raw_text}
-    """
-    
+def parse_data_with_gemini_vision(file_path):
     try:
-        chat = client.chat.completions.create(
-            model="llama-3.3-70b-versatile",
-            messages=[{"role": "user", "content": prompt}],
-            response_format={"type": "json_object"}
+        # 1. แปลง PDF เป็นรูปภาพ (อย่าลืมเช็ค poppler นะครับ)
+        images = convert_from_path(file_path, first_page=1, last_page=1)
+        img = images[0]
+        
+        # 2. ลองเปลี่ยนชื่อโมเดลเป็นตัวล่าสุด
+        model = genai.GenerativeModel(model_name='gemini-3.1-flash-lite-preview')
+        
+        prompt = """
+        Analyze this invoice image and extract data as JSON:
+        1. **pv (เลขที่พิมพ์):** - ให้ดึงเฉพาะเลขที่อยู่ 'มุมขวาบนสุด' ของเอกสารเท่านั้น (เช่น BR6900131)
+        - ห้ามดึงเลขที่จากตารางรายการเด็ดขาด
+
+        2. **pay_date (วันที่สั่งจ่าย):** - ให้ดึงวันที่ที่อยู่คู่กับ pv ในโซน 'มุมขวาบนสุด' เท่านั้น
+
+        3. **company_name:** (ผู้รับเช็ค) - นี่คือส่วนที่สำคัญที่สุด: ให้มองหาชื่อบริษัทหรือชื่อบัญชีที่อยู่ 'โซนซ้ายล่างสุด' ของเอกสาร
+        - มักจะอยู่ใกล้กับคำว่า 'หมายเหตุ', 'ชื่อบัญชี', หรือ 'เลขที่บัญชี'
+        - ตัวอย่าง: ในไฟล์ BR ให้ข้ามชื่อที่หัวกระดาษ และไปดึงชื่อ 'บจก. อินแกรมไมโคร (ประเทศไทย) ขอนแก่น' ที่อยู่ด้านซ้ายล่างมาแทน
+
+        4. **total_amount (จำนวนเงิน):** - ยอดเงินรวมสุทธิ (Grand Total) ที่เป็นตัวเลข float เท่านั้น
+
+        5. **actual_pay_date (วันที่จ่าย):** - ให้มองหาในตารางรายการ 
+        - ดึงวันที่ที่อยู่ 'บรรทัดล่างสุด' หรือ 'ท้ายสุด' 'ในตาราง' (มักเป็นวันที่ทำรายการจริง เช่น 06/01/69 หรือ 07/01/69)
+    
+        6. **details:** (รายละเอียด) - ดึงข้อความที่อยู่หลังคำว่า 'หมายเหตุ' หรือ 'คำอธิบาย' ที่อยู่เหนือตารางรายการ
+        - หากไม่เจอ ให้ใช้ชื่อบริษัทผู้รับเงินที่อยู่โซนซ้ายล่าง
+        
+        7. **ac_no (A/C no(account)):** - มองหาชื่อธนาคารคู่กับเลขบัญชี 'ในตาราง' ที่มีวันที่จ่ายจริง (actual_pay_date) อยู่ในบรรทัดเดียวกัน
+        - มักจะอยู่แถวเดียวกับวันที่จ่ายจริง (actual_pay_date) ที่อยู่บรรทัดล่างสุดของตารางรายการ
+        - ให้ดึงชื่อบัญชีธนาคารและเลขบัญชีมารวมกัน เช่น "KBank 123-4-56789-0"
+    
+        """
+        
+        # 3. ระบุพารามิเตอร์ให้ชัดเจน
+        response = model.generate_content(
+            contents=[prompt, img],
+            generation_config={"response_mime_type": "application/json"}
         )
-        return json.loads(chat.choices[0].message.content)
+        
+        return json.loads(response.text)
     except Exception as e:
-        print(f"API Error: {e}")
+        # คืนค่า Error กลับไปเพื่อให้ระบบรู้ว่าไม่สำเร็จ
         return {"error": str(e)}
+    
 
 def append_to_bank_account(data):
+    """เพิ่มข้อมูลลงใน Excel และตรวจสอบค่าที่ได้"""
+    if not data or "error" in data:
+        print(f"⚠️ ข้อมูลว่างหรือมี Error: {data}")
+        return
+
     book = load_workbook(EXCEL_FILE)
-    sheet = book.active
+    sheet = book.active 
+    
     new_row = sheet.max_row + 1
     
-    # หยอดข้อมูล 1-8 (A-H) ตามที่พิมพ์มาจากหน้าเว็บ
-    sheet.cell(row=new_row, column=1).value = data.get('pay_date')      # A
-    sheet.cell(row=new_row, column=2).value = data.get('date')          # B
-    sheet.cell(row=new_row, column=3).value = data.get('ac_no')         # C
-    sheet.cell(row=new_row, column=4).value = data.get('invoice_no')    # D
-    sheet.cell(row=new_row, column=5).value = data.get('pv')            # E
-    sheet.cell(row=new_row, column=6).value = data.get('company_name')  # F
-    sheet.cell(row=new_row, column=7).value = data.get('receiver')      # G
-    sheet.cell(row=new_row, column=8).value = data.get('total_amount')  # H
+    # ดึงค่ามาตรวจสอบก่อนบันทึก
+    actual_pay_date = data.get('actual_pay_date', '-') # A: วันที่จ่าย
+    pay_date = data.get('pay_date', '-')              # B: วันที่สั่งจ่าย
+    ac_no = data.get('ac_no', '-')                    # C: บัญชี
+    pv_no = data.get('pv', '-')                       # E: pv
+    receiver = data.get('company_name', '-')          # F: ผู้รับเช็ค (เดิมชื่อ company_name)
+    details = data.get('details', '-')                # G: รายละเอียด (เดิมซ้ำกับ company_name)
+    amount = data.get('total_amount', 0)       # จำนวนเงิน
+
+    print(f"📝 บันทึกข้อมูลใหม่: {actual_pay_date} | {pay_date} | {ac_no} | {pv_no} | {details} | {amount}")
+
+    # --- หยอดลงคอลัมน์ตามโครงสร้าง Excel ของคุณ ---
+    sheet.cell(row=new_row, column=1).value = actual_pay_date # A
+    sheet.cell(row=new_row, column=2).value = pay_date        # B
+    sheet.cell(row=new_row, column=3).value = ac_no           # C
+    sheet.cell(row=new_row, column=5).value = pv_no  
+    sheet.cell(row=new_row, column=6).value = details          # E
+    sheet.cell(row=new_row, column=7).value = receiver         # F: ผู้รับเช็ค         # G: รายละเอียด
+    sheet.cell(row=new_row, column=8).value = amount           # H
+    sheet.cell(row=new_row, column=9).value = "-"              # I
+    sheet.cell(row=new_row, column=10).value = False        # J: ผ่าน (Checkbox) 
     
     book.save(EXCEL_FILE)
-
+    print(f"💾 บันทึกลง Excel แถวที่ {new_row} เรียบร้อย")
 # --- ส่วนการรัน Pipeline ตลอดเวลา ---
+
 if __name__ == "__main__":
-    print("🚀 ระบบ Pipeline (Groq + Tesseract) เริ่มทำงาน...")
+    print("🚀 ระบบ Pipeline (Background Mode) เริ่มทำงาน...")
     print("กรุณาลากไฟล์ PDF ใส่โฟลเดอร์ 01_Inbox")
 
     while True:
@@ -98,38 +132,25 @@ if __name__ == "__main__":
             proc_path = os.path.join('02_Processing', filename)
             
             try:
-                # 1. ย้ายไฟล์เข้า Processing เพื่อเริ่มทำงาน
                 shutil.move(inbox_path, proc_path)
                 print(f"🔄 กำลังประมวลผล: {filename}")
                 
-                # 2. สกัดข้อความ
-                raw_text = get_text_from_any_pdf(proc_path)
+                extracted_data = parse_data_with_gemini_vision(proc_path)
                 
-                # 3. ให้ AI วิเคราะห์ข้อมูล
-                extracted_data = parse_data_with_groq(raw_text)
-                
-                if extracted_data:
-                    # 4. บันทึกลง Excel (Append ต่อท้าย)
+                # เช็คว่ามี error ใน dict หรือไม่
+                if extracted_data and "error" not in extracted_data:
                     append_to_bank_account(extracted_data)
-                    
-                    # 5. ย้ายไป Done เมื่อเสร็จ
                     shutil.move(proc_path, os.path.join('03_Done', filename))
                     print(f"✅ บันทึกสำเร็จ: {filename}")
                 else:
-                    raise Exception("AI could not extract data")
-
-                # พักสักครู่เพื่อป้องกัน Rate Limit ของ Groq
-                time.sleep(2)
-
+                    # ถ้า AI พ่น Error ออกมา ให้ย้ายไปโฟลเดอร์ Error แทน!
+                    print(f"❌ AI Error: {extracted_data.get('error')}")
+                    shutil.move(proc_path, os.path.join('04_Error', filename))
+                    
             except Exception as e:
-                print(f"❌ เกิดข้อผิดพลาดที่ไฟล์ {filename}: {e}")
-                # ย้ายไฟล์ที่มีปัญหาไปโฟลเดอร์ Error
+                print(f"❌ ระบบขัดข้อง: {e}")
                 if os.path.exists(proc_path):
                     shutil.move(proc_path, os.path.join('04_Error', filename))
 
         # ตรวจสอบ Inbox ทุกๆ 5 วินาที
         time.sleep(5)
-
-def update_excel_file(df):
-    """บันทึก DataFrame กลับลงในไฟล์ Excel (ทับไฟล์เดิม)"""
-    df.to_excel(EXCEL_FILE, index=False)
