@@ -1,0 +1,36 @@
+# --- OS & IDE ---
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# --- Environment Variables (Security!) ---
+.env
+.env*
+!.env.example
+
+# --- Python / FastAPI (Backend) ---
+**/venv/
+**/.venv/
+**/__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.pytest_cache/
+backend/assets/      # ถ้าใน assets เก็บไฟล์ที่อัปโหลดมาทดสอบ (เช่น PDF/Image) ควร ignore ไว้
+*.db                 # SQLite database
+
+# --- Node / Next.js (Frontend & Web_UI) ---
+**/node_modules/
+**/.next/
+**/out/
+**/build/
+.vercel
+*.tsbuildinfo
+next-env.d.ts
+
+# --- Logs ---
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
