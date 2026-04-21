@@ -51,3 +51,27 @@
 │   └── src/components/
 │       ├── SearchableAccountSelect.tsx # Component กล่องค้นหาบัญชี
 │       └── InvoiceColumns.tsx          # ตั้งค่าคอลัมน์และผสาน Search Component เข้า DataGrid
+
+🚀 Getting Started (วิธีติดตั้งและรันโปรเจกต์)
+1. ฝั่ง Backend (Python)
+ติดตั้ง Dependencies:
+
+Bash
+pip install fastapi uvicorn sqlalchemy psycopg2-binary pymupdf google-generativeai
+ตั้งค่า Database และ Google API Key ในระบบ
+
+รันเซิร์ฟเวอร์ FastAPI:
+
+Bash
+uvicorn main:app --reload
+เซิร์ฟเวอร์จะรันที่ http://127.0.0.1:8000
+
+2. ฝั่ง Frontend (Next.js)
+เข้าไปที่โฟลเดอร์ frontend และติดตั้งแพ็กเกจ:
+
+Bash
+npm install
+รันระบบหน้าบ้าน:
+
+Bash
+npm run dev
