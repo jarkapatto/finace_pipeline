@@ -19,7 +19,7 @@ sys.path.insert(0, os.path.abspath(os.path.dirname(__file__)))
 import fitz
 from pydantic import BaseModel
 from typing import Optional
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from fastapi import Request
 from sqlalchemy import func
 import traceback
@@ -34,7 +34,7 @@ DATABASE_URL = settings.DATABASE_URL
 engine = create_engine(DATABASE_URL)
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 Base = declarative_base()
-path_to_poppler = settings.POPPLER_PATH
+path_to_poppler = r'C:\poppler\Release-25.12.0-0\poppler-25.12.0\Library\bin'
 
 class Invoice(Base):
     __tablename__ = "invoices"
@@ -232,7 +232,6 @@ async def update_invoice(invoice_id: int, request: Request, db: Session = Depend
 
         if old_status == False and new_status == True:
             # ✅ ติ๊กถูก = เงินออก
-            bank.current_balance -= tx_amount
             new_tx = BankTransactionDB(
                 account_no=bank.account_no,
                 amount_in=0.0,
@@ -246,7 +245,6 @@ async def update_invoice(invoice_id: int, request: Request, db: Session = Depend
 
         elif old_status == True and new_status == False:
             # ❌ ติ๊กออก = คืนเงินเข้า
-            bank.current_balance += tx_amount
             new_tx = BankTransactionDB(
                 account_no=bank.account_no,
                 amount_in=tx_amount,
@@ -611,7 +609,6 @@ def export_cashflow_table(db: Session = Depends(get_db)):
 def get_bank_accounts(db: Session = Depends(get_db)):
     print("🚀 [1] หน้าบ้านเรียก API /api/banks เข้ามาแล้ว!")
     try:
-        # 💡 ดึงเฉพาะบัญชีที่ is_active = True (ตามโค้ดเก่าของโบรเป๊ะๆ)
         banks = db.query(BankAccountDB).filter(BankAccountDB.is_active == True).all()
         print(f"🏦 [2] เจอข้อมูลบัญชีตั้งต้น: {len(banks)} บัญชี")
         
@@ -624,19 +621,23 @@ def get_bank_accounts(db: Session = Depends(get_db)):
         day_minus_1 = today - timedelta(days=1)
         day_minus_2 = today - timedelta(days=2)
         
-        print(f"📅 [3] คำนวณวันที่ย้อนหลัง 1 วัน: {day_minus_1}, 2 วัน: {day_minus_2}")
+        # 💡 สร้างตัวแปร End of Day (23:59:59.999999) เพื่อกวาดรายการของวันนั้นให้ครบ
+        eod_minus_1 = datetime.combine(day_minus_1, time.max)
+        eod_minus_2 = datetime.combine(day_minus_2, time.max)
+        
+        print(f"📅 [3] ขอบเขตเวลา: T-1 (<= {eod_minus_1}), T-2 (<= {eod_minus_2})")
 
         for bank in banks:
-            # ดึงของ 1 วันก่อน
+            # 💡 ดึงของ 1 วันก่อน โดยใช้ eod_minus_1
             bal_1 = db.query(BankTransactionDB).filter(
                 BankTransactionDB.account_no == bank.account_no,
-                BankTransactionDB.transaction_date <= day_minus_1
+                BankTransactionDB.transaction_date <= eod_minus_1
             ).order_by(desc(BankTransactionDB.transaction_date), desc(BankTransactionDB.id)).first()
 
-            # ดึงของ 2 วันก่อน
+            # 💡 ดึงของ 2 วันก่อน โดยใช้ eod_minus_2
             bal_2 = db.query(BankTransactionDB).filter(
                 BankTransactionDB.account_no == bank.account_no,
-                BankTransactionDB.transaction_date <= day_minus_2
+                BankTransactionDB.transaction_date <= eod_minus_2
             ).order_by(desc(BankTransactionDB.transaction_date), desc(BankTransactionDB.id)).first()
 
             val_1 = bal_1.balance_after if bal_1 else 0.0 
