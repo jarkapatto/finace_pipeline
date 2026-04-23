@@ -8,15 +8,15 @@ interface BankAccount {
   account_name?: string;
   company_group?: string;
   current_balance: number;
-  balance1DayAgo: number;  // 💡 เพิ่มบรรทัดนี้
-  balance2DaysAgo: number; // 💡 เพิ่มบรรทัดนี้
+  balance1DayAgo: number;
+  balance2DaysAgo: number;
 }
 
 interface Invoice {
   id: number;
   ac_no: string;
   pay_date: string;
-  amount: number | string; // 💡 รองรับทั้งตัวเลขและ String ที่มีคอมม่า
+  amount: number | string;
   is_processed: boolean;
 }
 
@@ -47,57 +47,83 @@ export default function CashFlowDashboard() {
     fetchData();
   }, []);
 
+  // 💡 แก้ไข 1: เจนวันที่เป็นรูปแบบ YYYY-MM-DD เพื่อกันการรวมยอดข้ามปี
   const dates = useMemo(() => {
     const arr = [];
     const today = new Date();
-    for (let i = -0; i < 10; i++) {
+    for (let i = -1; i < 10; i++) {
       const d = new Date(today);
       d.setDate(today.getDate() + i);
       const day = d.getDate().toString().padStart(2, "0");
       const month = (d.getMonth() + 1).toString().padStart(2, "0");
-      arr.push(`${day}/${month}`);
+      const year = d.getFullYear(); // ดึงปีมาด้วย
+      arr.push(`${year}-${month}-${day}`);
     }
     return arr;
   }, []);
 
-  // 💡 1. แมตช์ข้อมูลและทำความสะอาดตัวเลข+วันที่
+  // 💡 แมตช์ข้อมูลและทำความสะอาดตัวเลข+วันที่
+  // 💡 แมตช์ข้อมูลและทำความสะอาดตัวเลข+วันที่
   const accountsData = useMemo(() => {
     console.log("🏦 Data from API:", banks);
     const sorted = [...banks].sort((a, b) => {
-      // 1. เรียงตามกลุ่มธุรกิจ (เอา 'ไทยยนต์' ขึ้นก่อนกลุ่มอื่น)
-      // ถ้าต้องการระบุเจาะจง ให้เช็คชื่อกลุ่มตรงๆ เลย
       const groupA = a.company_group || "";
       const groupB = b.company_group || "";
 
       if (groupA === "ไทยยนต์" && groupB !== "ไทยยนต์") return -1;
       if (groupA !== "ไทยยนต์" && groupB === "ไทยยนต์") return 1;
 
-      // 2. ถ้ากลุ่มเดียวกัน (หรือไม่ใช่ไทยยนต์ทั้งคู่) ให้เรียงตาม ID ต่อ
       return (Number(a.id) || 0) - (Number(b.id) || 0);
     });
+
+    // 💡 1. ดึงวันที่แรกสุดของตารางออกมา (เพื่อเอาไว้เป็นจุดตัดอดีตทั้งหมด)
+    const firstDateStr = dates[0]; 
+    const firstDateTime = new Date(firstDateStr).getTime();
+
     return sorted.map((bank) => {
-      // 💡 ใช้ .trim() ตัดช่องว่าง เพื่อให้แมตช์กันชัวร์ๆ
       const pendingInvoices = invoices.filter(
         (inv) => String(inv.ac_no).trim() === String(bank.account_no).trim(),
       );
 
       const dues: Record<string, number> = {};
+      // เซ็ตค่าเริ่มต้นเป็น 0 สำหรับทุกๆ วัน
       dates.forEach((d) => (dues[d] = 0));
 
       pendingInvoices.forEach((inv) => {
         if (!inv.pay_date) return;
+        
+        // 💡 2. ดักรายการ! ถ้าถูกติ๊กผ่านไปแล้ว (is_processed = true) ให้ข้ามไปเลย ไม่ต้องเอามาคิด
+        if (inv.is_processed) return;
 
-        let dm = "";
+        let fullDateKey = "";
         const pd = String(inv.pay_date);
 
-        // ดึง DD/MM ออกมาเทียบ
-        if (pd.includes("/")) {
+        // ดึงวันที่ให้อยู่ในรูป YYYY-MM-DD เสมอ
+        if (pd.includes("-")) {
+          fullDateKey = pd.split("T")[0]; 
+        } else if (pd.includes("/")) {
           const parts = pd.split("/");
-          dm = `${parts[0].padStart(2, "0")}/${parts[1].padStart(2, "0")}`;
-        } else if (pd.includes("-")) {
-          const parts = pd.split("T")[0].split("-");
           if (parts.length >= 3) {
-            dm = `${parts[2].padStart(2, "0")}/${parts[1].padStart(2, "0")}`;
+            let y = parts[2];
+            // ถ้าเป็นปี 69 (พ.ศ. แบบย่อ) แปลงกลับเป็น ค.ศ.
+            if (y.length === 2) {
+                y = String(Number(y) + 2500 - 543);
+            } else if (Number(y) > 2500) {
+                // ถ้าเป็น 2569
+                y = String(Number(y) - 543);
+            }
+            fullDateKey = `${y}-${parts[1].padStart(2, "0")}-${parts[0].padStart(2, "0")}`;
+          }
+        }
+
+        // 💡 3. ลอจิกกวาดของเก่ามารวมในวันแรก!
+        if (fullDateKey) {
+          const invDateTime = new Date(fullDateKey).getTime();
+          
+          // ถ้าน้อยกว่าหรือเท่ากับวันแรกของตาราง (<= firstDateTime) 
+          // ให้เปลี่ยน key ไปเป็นวันแรกสุดเลย เพื่อให้ยอดเงินมันไปกองรวมกัน
+          if (invDateTime <= firstDateTime) {
+            fullDateKey = firstDateStr;
           }
         }
 
@@ -106,35 +132,32 @@ export default function CashFlowDashboard() {
           .replace(/[^\d.-]/g, "");
         const cleanAmount = parseFloat(rawAmount) || 0;
 
-        if (dm && dues[dm] !== undefined) {
-          dues[dm] += cleanAmount;
+        if (fullDateKey && dues[fullDateKey] !== undefined) {
+          dues[fullDateKey] += cleanAmount;
         }
       });
 
       return {
-        id: bank.id, // ใช้ id จริงๆ จาก DB
+        id: bank.id,
         accountNo: bank.account_no,
         name: bank.account_name || bank.account_no,
         group: bank.company_group || "อื่นๆ (ไม่ได้ระบุกลุ่ม)",
         currentBalance: Number(bank.current_balance) || 0,
-        balance1DayAgo: Number(bank.balance1DayAgo) || 0,   // 💡 ดึงค่าจาก API
-        balance2DaysAgo: Number(bank.balance2DaysAgo) || 0, // 💡 ดึงค่าจาก API
+        balance1DayAgo: Number(bank.balance1DayAgo) || 0,
+        balance2DaysAgo: Number(bank.balance2DaysAgo) || 0,
         dues,
       };
     });
   }, [banks, invoices, dates]);
 
   const groupedAccounts = useMemo(() => {
-    // 💡 ใช้ Map เพื่อให้มันจำลำดับ "ไทยยนต์" ที่เราอุตส่าห์ Sort ไว้จากข้างบน
     const groups = new Map<string, any[]>();
-
     accountsData.forEach((acc) => {
       if (!groups.has(acc.group)) {
         groups.set(acc.group, []);
       }
       groups.get(acc.group)?.push(acc);
     });
-
     return groups;
   }, [accountsData]);
 
@@ -146,7 +169,7 @@ export default function CashFlowDashboard() {
     accountsData.forEach((acc) => {
       totalCash += acc.currentBalance;
       const accDues = Object.values(acc.dues).reduce(
-        (sum, val) => sum + val,
+        (sum, val) => sum + (val as number),
         0,
       );
       totalDues += accDues;
@@ -159,14 +182,11 @@ export default function CashFlowDashboard() {
   const formatBaht = (num: number) =>
     `฿${num.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
-  // 💡 State สำหรับจัดการหน้าต่างแก้ไขยอดเงิน
-  // 💡 1. ปรับ State ให้รองรับ ID ที่เป็น number (จากเดิมที่เป็น string)
   const [editingAccount, setEditingAccount] = useState<number | null>(null);
   const [editBalance, setEditBalance] = useState<string>("");
 
-  // 💡 2. แก้ฟังก์ชันให้รับ accountId (ที่เป็นเลข 1, 2, 3...)
   const finalSaveBalance = async (
-    accountNo: string,
+    accountNo: string | number,
     newValue: string | number,
   ) => {
     console.log("🚀 Sending Update for Account No:", accountNo);
@@ -178,7 +198,6 @@ export default function CashFlowDashboard() {
         return;
       }
 
-      // 💡 เข้ารหัส URL เผื่อเลขบัญชีมีอักขระพิเศษเช่น / หรือช่องว่าง
       const safeAccountNo = encodeURIComponent(String(accountNo || "").trim());
 
       const res = await fetch(
@@ -192,16 +211,16 @@ export default function CashFlowDashboard() {
 
       if (res.ok) {
         setEditingAccount(null);
-        fetchData(); // รีโหลดข้อมูลใหม่
+        fetchData();
       } else {
         const err = await res.json();
-        // ถ้าขึ้น 404 ตรงนี้ แสดงว่า accountNo ที่ส่งไป ไม่ตรงกับใน Column account_no ของ DB ครับ
         alert(`ล้มเหลว: ${err.detail}`);
       }
     } catch (err) {
       console.error("Update error:", err);
     }
   };
+
   const handleExportCashflow = async () => {
     try {
       const res = await fetch(
@@ -217,19 +236,22 @@ export default function CashFlowDashboard() {
       alert("Export ไม่สำเร็จ");
     }
   };
+
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
-  // ฟังก์ชันสลับเปิด/ปิด Drawer
+  
   const toggleGroup = (groupName: string) => {
-  setExpandedGroups((prev) => ({
-    ...prev,
-    [groupName]: !prev[groupName], // สลับค่าเป็นตรงข้าม
-  }));
-};
+    setExpandedGroups((prev) => ({
+      ...prev,
+      [groupName]: !prev[groupName],
+    }));
+  };
+
   const getPastDateStr = (daysAgo: number) => {
     const d = new Date();
     d.setDate(d.getDate() - daysAgo);
     return `${String(d.getDate()).padStart(2, "0")}/${String(d.getMonth() + 1).padStart(2, "0")}`;
   };
+
   return (
     <div className="min-h-screen bg-[#070b14] font-sans text-[#e2e8f0] pb-20">
       <div
@@ -281,7 +303,7 @@ export default function CashFlowDashboard() {
           <div className="bg-[#0e1525] border border-[rgba(99,179,237,0.12)] rounded-2xl p-6 relative overflow-hidden">
             <div className="absolute top-0 left-0 w-full h-1 bg-gradient-to-r from-[#f59e0b] to-[#fb923c]"></div>
             <p className="text-[#64748b] text-xs font-bold uppercase tracking-widest mb-2">
-              เช็ครอตัดบัญชี (Next 7 Days)
+              เช็ครอตัดบัญชี (Next 10 Days)
             </p>
             <p className="text-3xl font-mono font-bold text-[#fcd34d]">
               {formatBaht(metrics.totalDues)}
@@ -338,15 +360,19 @@ export default function CashFlowDashboard() {
                     </span>
                   </th>
 
-                  {/* 💡 กลุ่มเช็คจ่าย 10 วัน (โบรแก้ dates ไว้แล้ว) */}
-                  {dates.map((date, i) => (
-                    <th
-                      key={date}
-                      className={`px-4 py-4 font-semibold text-right ${i === 0 ? "text-[#fcd34d]" : ""}`}
-                    >
-                      {date}
-                    </th>
-                  ))}
+                  {/* 💡 แก้ไข 3: แปลง YYYY-MM-DD กลับมาโชว์แค่ DD/MM บนหัวตาราง */}
+                  {dates.map((fullDate, i) => {
+                    const [, month, day] = fullDate.split("-");
+                    const displayDate = `${day}/${month}`;
+                    return (
+                      <th
+                        key={fullDate}
+                        className={`px-4 py-4 font-semibold text-right ${i === 0 ? "text-[#fcd34d]" : ""}`}
+                      >
+                        {displayDate}
+                      </th>
+                    );
+                  })}
                   <th className="sticky right-0 z-20 bg-[#0f172a] px-6 py-3 font-semibold text-right text-[#6ee7b7] shadow-[-4px_0_10px_rgba(0,0,0,0.2)]">
                     ยอดคงเหลือ
                   </th>
@@ -357,16 +383,13 @@ export default function CashFlowDashboard() {
               <tbody className="text-sm">
                 {Array.from(groupedAccounts).map(([groupName, accounts]) => {
                   const isExpanded = expandedGroups[groupName] === true;
-
-                  // คำนวณยอดรวมของกลุ่ม (Subtotal)
+                  
                   const groupBalance = accounts.reduce(
                     (sum, acc) => sum + acc.currentBalance,
                     0,
                   );
-                  // ⚠️ ถ้ามีข้อมูลย้อนหลังจาก API ให้บวกตรงนี้เพิ่ม (ตอนนี้ใส่ 0 ไว้ก่อน)
                   const groupBalanceMinus2 = accounts.reduce((sum, acc) => sum + acc.balance2DaysAgo, 0);
-                  const groupBalanceMinus1 = accounts.reduce((sum, acc) => sum + acc.balance1DayAgo, 0);
-
+                  const groupBalanceMinus1 = accounts.reduce((sum, acc) => sum + acc.balance1DayAgo, 0); 
                   const groupDues: Record<string, number> = {};
                   dates.forEach((date) => {
                     groupDues[date] = accounts.reduce(
@@ -379,7 +402,7 @@ export default function CashFlowDashboard() {
                     0,
                   );
                   const groupProjected = groupBalance - groupTotalDues;
-
+                  
                   return (
                     <React.Fragment key={groupName}>
                       {/* 1. แถวหัวข้อกลุ่มธุรกิจ */}
@@ -388,7 +411,6 @@ export default function CashFlowDashboard() {
                         onClick={() => toggleGroup(groupName)}
                       >
                         <td
-                          // 💡 colSpan = ช่องรายละเอียด(1) + ยอดยกมา(3) + เช็คจ่าย(dates.length) + คงเหลือ(1)
                           colSpan={dates.length + 5}
                           className="px-6 py-3 font-bold text-[#93c5fd] text-sm uppercase tracking-widest"
                         >
@@ -426,7 +448,7 @@ export default function CashFlowDashboard() {
                           const projectedBalance =
                             acc.currentBalance - totalDues;
                           const isRisk = projectedBalance < 0;
-
+                          let runningBalance = acc.currentBalance;
                           return (
                             <tr
                               key={acc.id}
@@ -451,17 +473,14 @@ export default function CashFlowDashboard() {
                                 </div>
                               </td>
 
-                              {/* ยอดยกมา 2 วันก่อน */}
                               <td className="px-4 py-4 text-right font-mono text-[#64748b] w-[100px] min-w-[100px] max-w-[100x] truncate">
                                 {acc.balance2DaysAgo.toLocaleString("en-US", { minimumFractionDigits: 2 })}
                               </td>
 
-                              {/* ยอดยกมา 1 วันก่อน */}
                               <td className="px-4 py-4 text-right font-mono text-[#64748b] w-[100x] min-w-[100x] max-w-[100x] truncate">
                                 {acc.balance1DayAgo.toLocaleString("en-US", { minimumFractionDigits: 2 })}
                               </td>
 
-                              {/* 💡 คอลัมน์ยอดยกมา วันนี้ (แก้ไขได้เหมือนเดิม) */}
                               <td
                                 className="px-4 py-4 text-right font-mono font-medium text-[#93c5fd] cursor-pointer group/edit hover:bg-[#1e293b]/50 transition-all border-r border-[rgba(99,179,237,0.1)] w-[130px] min-w-[130px] max-w-[130px] truncate"
                                 onClick={() => {
@@ -504,17 +523,33 @@ export default function CashFlowDashboard() {
                                   </div>
                                 )}
                               </td>
-
-                              {/* ลูปเช็คจ่าย 10 วัน */}
+                              
                               {dates.map((date) => {
                                 const amount = acc.dues[date];
+                                let isOverdrawn = false;
+
+                                // 💡 ลอจิกน้ำตก: ถ้ามียอดต้องจ่าย ให้เอาไปหักออกจากกระเป๋าเงินจำลอง
+                                if (amount > 0) {
+                                  runningBalance -= amount;
+                                  // ถ้าหักแล้วกระเป๋าเงินติดลบ ให้เปิดโหมดตัวแดง!
+                                  if (runningBalance < 0) {
+                                    isOverdrawn = true;
+                                  }
+                                }
+
                                 return (
                                   <td
                                     key={date}
                                     className="px-4 py-4 text-right font-mono border-l border-[rgba(99,179,237,0.05)]"
                                   >
                                     {amount > 0 ? (
-                                      <span className="text-[#0f172a] font-bold bg-[#fcd34d] px-2 py-1 rounded-md">
+                                      <span
+                                        className={`px-2 py-1 rounded-md font-bold transition-colors ${
+                                          isOverdrawn
+                                            ? "bg-[#ef4444] text-white shadow-[0_0_10px_rgba(239,68,68,0.3)]" // 🔴 เงินไม่พอ! (พื้นแดง ตัวอักษรขาว)
+                                            : "bg-[#fcd34d] text-[#0f172a]" // 🟡 เงินยังพอจ่าย (พื้นเหลือง ตัวอักษรดำ)
+                                        }`}
+                                      >
                                         -{amount.toLocaleString("en-US")}
                                       </span>
                                     ) : (
@@ -524,7 +559,6 @@ export default function CashFlowDashboard() {
                                 );
                               })}
 
-                              {/* ยอดคงเหลือ (Projected) */}
                               <td className="sticky right-0 z-10 bg-[#0e1525] group-hover:bg-[#151d30] px-6 py-3 text-right font-mono font-bold shadow-[-4px_0_10px_rgba(0,0,0,0.2)]">
                                 <div
                                   className={`inline-flex items-center px-3 py-1.5 rounded-lg ${isRisk ? "bg-[#ef4444]/10 text-[#fca5a5] border border-[#ef4444]/30" : "bg-[#10b981]/10 text-[#6ee7b7] border border-[#10b981]/20"}`}
