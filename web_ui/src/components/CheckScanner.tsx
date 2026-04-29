@@ -9,20 +9,9 @@ import InsertDriveFileIcon from '@mui/icons-material/InsertDriveFile';
 import CloseIcon from '@mui/icons-material/Close';
 import CheckCircleIcon from '@mui/icons-material/CheckCircle';
 import ReceiptLongIcon from '@mui/icons-material/ReceiptLong';
-
+import { useAppTheme } from '../app/context/ThemeContext';
 // ─── Theme tokens ───────────────────────────────────────────────────────────
-const T = {
-    bg: '#070b14',
-    surface: '#0e1525',
-    surface2: '#151d30',
-    border: 'rgba(99,179,237,0.12)',
-    accent: '#3b82f6', // Blue
-    accent3: '#8b5cf6', // Purple (ใช้สีนี้เป็นหลักสำหรับ Scanner)
-    text: '#e2e8f0',
-    muted: '#64748b',
-    success: '#10b981',
-    danger: '#ef4444',
-};
+
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 interface FileUploadStatus {
@@ -40,7 +29,7 @@ interface CheckScannerProps {
 // ─── Component ───────────────────────────────────────────────────────────────
 export default function CheckScanner({ onSuccess }: CheckScannerProps) {
     const [fileStatuses, setFileStatuses] = useState<FileUploadStatus[]>([]);
-
+    
     const onDrop = useCallback((acceptedFiles: File[]) => {
         setFileStatuses(prev => {
             const existingKeys = new Set(prev.map(f => f.file.name + f.file.size));
@@ -110,7 +99,7 @@ export default function CheckScanner({ onSuccess }: CheckScannerProps) {
 
     const hasIdle = fileStatuses.some(f => f.status === 'idle');
     const totalFiles = fileStatuses.length;
-
+    const { T, isDarkMode } = useAppTheme();
     return (
         <Box sx={{
             background: T.surface,
@@ -137,7 +126,7 @@ export default function CheckScanner({ onSuccess }: CheckScannerProps) {
                     boxShadow: `0 0 20px ${T.accent3}55`,
                     display: 'flex', alignItems: 'center', justifyContent: 'center',
                 }}>
-                    <ReceiptLongIcon sx={{ color: 'white', fontSize: 20 }} />
+                    <ReceiptLongIcon sx={{ color: T.text , fontSize: 20}} />
                 </Box>
                 <Box>
                     <Typography sx={{ fontWeight: 700, fontSize: 17, color: T.text, lineHeight: 1.2 }}>
@@ -218,9 +207,10 @@ export default function CheckScanner({ onSuccess }: CheckScannerProps) {
 
 // ─── File Item ───
 function FileItem({ fs, onRemove }: { fs: FileUploadStatus; onRemove: (id: string) => void }) {
+    const { T, isDarkMode } = useAppTheme();
     const isImage = fs.file.type.startsWith('image/');
     const borderColor = fs.status === 'success' ? T.success : fs.status === 'error' ? T.danger : T.border;
-
+    
     return (
         <Box sx={{
             background: T.surface2,

@@ -18,6 +18,45 @@ DB_CONFIG = {
     "host": settings.DB_HOST,
     "port": settings.DB_PORT
 }
+BANK_CONFIGS = {
+    "KBANK": {
+        "signature": ["kasikornbank", "กสิกรไทย"],
+        "text_x": 170,       # 🎯 พิกัดแกน X สำหรับพิมพ์ข้อความ (กสิกรอยู่ซ้ายๆ)
+        "text_width": 150    # ความกว้างกล่องข้อความ
+    },
+    "BBL": {
+        "signature": ["Bangkok Bank", "ธนาคารกรุงเทพ"],
+        "text_x": 250,       # 🎯 พิกัดแกน X กรุงเทพ (Description จะขยับมาตรงกลางหน่อย)
+        "text_width": 160
+    },
+    "KRUNGSRI": {
+        "signature": ["krungsri", "กรุงศรี", "mufg"],
+        "text_x": 180,       # 🎯 พิกัดแกน X กรุงศรี (คำอธิบายอยู่ค่อนข้างไปทางขวา)
+        "text_width": 170
+    },
+    "UNKNOWN": {
+        "signature": [],
+        "text_x": 260,
+        "text_width": 160
+    }
+}
+
+def detect_bank_from_pdf(doc):
+    try:
+        # 🎯 ท่าไม้ตาย: ดึงข้อความมาแค่ 500 ตัวอักษรแรก ([:500]) 
+        # เพื่อบังคับให้มันหา Signature แค่บริเวณโลโก้หัวกระดาษเท่านั้น!
+        header_text = doc[0].get_text()[:500].lower()
+        
+        for bank_name, config in BANK_CONFIGS.items():
+            for sig in config["signature"]:
+                if sig in header_text:
+                    print(f"✅ ตรวจพบธนาคารจากหัวกระดาษ: {bank_name}")
+                    return bank_name
+    except Exception as e:
+        print(f"⚠️ ตรวจหาธนาคารไม่สำเร็จ: {e}")
+    
+    print("⚠️ ไม่ทราบธนาคาร ใช้ค่าเริ่มต้น (UNKNOWN)")
+    return "UNKNOWN"
 
 def get_db_transactions():
     try:
@@ -48,14 +87,11 @@ def get_db_transactions():
         return []
 
 
-
-
-def get_ai_pairing(image_bytes, db_data):
+def get_ai_pairing(image_bytes, db_data, bank_name):
     db_json_str = json.dumps(db_data, ensure_ascii=False)
     
-    # 💡 3. ปรับ Prompt ชี้เป้าให้ AI โฟกัสที่ check_pass_date คู่กับ amount อย่างเดียว
     prompt = f"""
-    Analyze this bank statement image. 
+    Analyze this bank statement image from {bank_name}. 
     Match the transactions with this database data: {db_json_str}
     
     Task: Find the transactions on the bank statement that exactly match the 'amount' and 'check_passed_date'.
@@ -107,39 +143,49 @@ def run_reconcile(input_pdf_path):
     
     if not my_db_data: return None
 
+    # 🎯 ตรวจหาว่าไฟล์นี้คือแบงก์อะไร!
+    bank_name = detect_bank_from_pdf(doc)
+    bank_settings = BANK_CONFIGS[bank_name]
+
     for page in doc:
         pix = page.get_pixmap(matrix=fitz.Matrix(2, 2))
         img_bytes = pix.tobytes("jpeg")
         try:
-            matches = get_ai_pairing(img_bytes, my_db_data)
+            # 🎯 ส่งชื่อธนาคารไปบอก AI ด้วย
+            matches = get_ai_pairing(img_bytes, my_db_data, bank_name)
+            
             for item in matches:
-                # ดึงยอดเงินมาหาตำแหน่ง
                 search_text = item.get('amount_str', '')
                 if not search_text: continue
                 
                 text_instances = page.search_for(search_text)
                 if text_instances:
                     inst = text_instances[0] 
-                    real_x = 170 
                     
-                    # 💡 จัดการตัวแปรให้ตรงกับ Prompt ใหม่ (ดึง details และ receiver)
+                    # 🎯 ใช้พิกัด X จาก Config ของธนาคารนั้นๆ
+                    real_x = bank_settings["text_x"]
+                    text_width = bank_settings["text_width"]
+                    
                     details_text = item.get('details', '') or ''
                     receiver_text = item.get('receiver', '') or ''
                     
-                    # รวมร่างข้อความ (ถ้ามีชื่อผู้รับเงิน ให้ใส่วงเล็บต่อท้าย)
+                    if receiver_text and receiver_text in details_text:
+                        details_text = details_text.replace(receiver_text, "").strip()
+                        if details_text.endswith('-'):
+                            details_text = details_text[:-1].strip()
+
                     if receiver_text:
                         combined_text = f"{details_text}\n({receiver_text})"
                     else:
                         combined_text = details_text
                         
-                    # 💡 สร้าง "กรอบสี่เหลี่ยม (Rect)" เพื่อบังคับตัดบรรทัด
-                    rect_y0 = inst.y0 - 5       # ขอบบน
-                    rect_y1 = inst.y1 + 40      # เผื่อที่ให้บรรทัดที่ 2 และ 3
-                    rect_x1 = real_x + 250     # ความกว้างของกล่องข้อความ (เกิน 180px ปัดลงบรรทัดใหม่)
+                    rect_y0 = inst.y0 - 5
+                    rect_y1 = inst.y1 + 50      
+                    # 🎯 ความกว้างกล่องข้อความปรับตามธนาคาร
+                    rect_x1 = real_x + text_width      
                     
                     text_rect = fitz.Rect(real_x, rect_y0, rect_x1, rect_y1)
-
-                    # 💡 ใช้ insert_textbox แทน insert_text ของเดิม
+                    
                     page.insert_textbox(
                         text_rect, 
                         combined_text, 
@@ -147,11 +193,12 @@ def run_reconcile(input_pdf_path):
                         fontname="thai", 
                         fontsize=11, 
                         color=(1, 0, 0),
-                        align=0 # 0 = จัดชิดซ้าย
+                        align=0 
                     )
                     
-                    # วาดเครื่องหมายถูกที่ตำแหน่งเดิม
+                    # วาดเครื่องหมายถูกที่ตำแหน่งเดิม (หลังตัวเลขยอดเงิน)
                     draw_checkmark(page, inst.x1 + 10, inst.y1 - 2)
+                    
         except Exception as e:
             print(f"❌ Error reconciliation loop: {e}")
             continue
@@ -159,4 +206,6 @@ def run_reconcile(input_pdf_path):
     output_path = "backend/outputs/verified_statement.pdf"
     os.makedirs("backend/outputs", exist_ok=True)
     doc.save(output_path)
+    print('บันทึกสำเร็จแล้วที่:', output_path)
+    doc.close()
     return output_path

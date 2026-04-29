@@ -1,97 +1,176 @@
-// ../styles/gridStyles.ts
-export const dataGridStyle = {
+// src/styles/gridStyles.ts
+
+export const getDataGridStyle = (T: any, isDarkMode: boolean) => ({
   border: 'none',
-  backgroundColor: '#0f172a', 
-  color: '#f8fafc',
+  backgroundColor: T.bg, 
+  color: T.text,
 
-  // 1. จัดการหัวตาราง (บังคับพื้นหลังเข้ม)
+  // 1. พื้นฐานตาราง
+  '& .MuiDataGrid-main': {
+    backgroundColor: T.bg,
+  },
+
+  // 🎯 ล้างบางสีพื้นหลังของทุกลูกสมุนในช่อง Edit
+  '& .MuiInputBase-root, & .MuiInputBase-input, & .MuiDataGrid-editInputCell': {
+    backgroundColor: 'transparent !important', // ปล่อยให้สี T.surface ด้านบนโชว์ออกมา
+    color: `${T.text} !important`,
+    WebkitTextFillColor: `${T.text} !important`,
+    outline: 'none !important',
+  },
+
+  // 🎯 เจาะจงช่องวันที่และตัวเลือก (มักจะมีสีขาว/ดำแฝงมา)
+  '& .MuiDataGrid-cell--editing input, & .MuiDataGrid-cell--editing select': {
+    backgroundColor: `${T.surface} !important`,
+    color: `${T.text} !important`,
+    WebkitTextFillColor: `${T.text} !important`,
+    colorScheme: isDarkMode ? 'dark !important' : 'light !important',
+  },
+
+  // 🎯 ป้องกัน Browser Autofill (ตัวการที่ทำให้ช่องเป็นสีขาว/เหลือง)
+  '& input:-webkit-autofill': {
+    WebkitBoxShadow: `0 0 0 1000px ${T.surface} inset !important`,
+    WebkitTextFillColor: `${T.text} !important`,
+    transition: 'background-color 5000s ease-in-out 0s',
+  },
+
+  // 3. หัวตาราง
   '& .MuiDataGrid-columnHeaders': {
-    backgroundColor: '#1e293b !important', // พื้นหลังแถบหัวตาราง
-    color: '#ffffff',
-    borderBottom: '1px solid #334155',
-  },
-  '& .MuiDataGrid-columnHeader': {
-    backgroundColor: '#1e293b !important', // พื้นหลังแต่ละเซลล์ในหัวตาราง
-  },
-  '& .MuiDataGrid-filler': {
-    backgroundColor: '#1e293b !important', // พื้นหลังส่วนที่ว่างท้ายหัวตาราง (ป้องกันช่องขาวขวาสุด)
+    backgroundColor: `${T.surface} !important`,
+    color: T.text,
+    borderBottom: `1px solid ${T.border}`,
   },
 
-  // 2. จัดการแถวตอนแก้ไข (ป้องกัน "แถวขาว" ตอนกด Double Click)
-  '& .MuiDataGrid-row.Mui-editing': {
-    backgroundColor: '#1e293b !important', // เปลี่ยนจากสีขาวเป็นสีเข้ม
-    '& .MuiDataGrid-cell': {
-      backgroundColor: '#1e293b !important',
-    }
-  },
-
-  // 3. จัดการช่อง Input ตอนพิมพ์ (Cell ที่กำลังพิมพ์)
-  '& .MuiDataGrid-editInputCell': {
-    backgroundColor: '#334155 !important', // สีพื้นหลังช่องที่กำลังพิมพ์
-    padding: '0 10px',
-    '& .MuiInputBase-root': {
-      color: '#ffffff', // สีตัวหนังสือตอนพิมพ์
-    },
-    '& input': {
-      color: '#ffffff !important', // บังคับตัวหนังสือใน input เป็นสีขาว
-      textAlign: 'left',
-    }
-  },
-
-  // 4. เส้นคั่นและส่วนอื่นๆ
+  // 4. เส้นคั่นและ Footer
   '& .MuiDataGrid-cell': {
-    borderBottom: '1px solid #1e293b',
-    color: '#cbd5e1',
+    borderBottom: `1px solid ${T.border}`,
   },
-  '& .MuiDataGrid-cell:focus': {
-    outline: 'none', // เอากรอบสีน้ำเงินออก
-  },
-  
-  // 5. จัดการ Footer (ข้างล่างตาราง)
   '& .MuiDataGrid-footerContainer': {
-    backgroundColor: '#0f172a',
-    color: '#ffffff',
-    borderTop: '1px solid #1e293b',
+    backgroundColor: T.bg,
+    borderTop: `1px solid ${T.border}`,
+    color: T.text,
   },
   '& .MuiTablePagination-root': {
-    color: '#ffffff',
-  },
-  '& .MuiDataGrid-cell--editing': {
-    backgroundColor: '#151d30 !important', // สีพื้นหลังเซลล์ตอนแก้
-    boxShadow: '0 0 0 1px #8b5cf6 inset !important', // กรอบสีม่วงตอนกด
-  },
-  '& .MuiDataGrid-cell--editing .MuiInputBase-root': {
-    backgroundColor: '#151d30 !important',
-    color: '#e2e8f0 !important',
-  },
-
-  '& .MuiSelect-select': {
-    backgroundColor: '#151d30 !important',
-    color: '#e2e8f0 !important',
-  },
-  // เปลี่ยนสีไอคอน (ลูกศร Dropdown / ปฏิทิน) ให้เป็นสีม่วงเข้าธีม
-  '& .MuiDataGrid-cell--editing .MuiSvgIcon-root': {
-    color: '#8b5cf6 !important', 
-  },
-  // เจาะเข้าถึงตัวช่องกรอกด้านใน (ครอบคลุมทั้ง Input ธรรมดา และ Dropdown ทุกชนิด)
-  '& .MuiDataGrid-cell--editing .MuiInputBase-input, & .MuiDataGrid-cell--editing .MuiSelect-select, & .MuiDataGrid-cell--editing .MuiNativeSelect-select': {
-    backgroundColor: '#151d30 !important',
-    color: '#e2e8f0 !important',
-    padding: '0 10px !important',
-    colorScheme: 'dark !important', // บังคับปฏิทินเป็นสีดำ
-  },
-  '& .MuiDataGrid-cell--editing .MuiInputBase-input': {
-    backgroundColor: '#151d30 !important',
-    color: '#e2e8f0 !important',
-    WebkitTextFillColor: '#e2e8f0 !important', // 🚨 บังคับสีตัวอักษรให้เป็นสีขาว (แก้ตัวหนังสือดำ)
-    padding: '0 10px !important',
-    colorScheme: 'dark !important', 
+    color: T.text,
   },
   
-  // 💡 4. ทะลวงเข้าช่อง Dropdown (Select)
-  '& .MuiDataGrid-cell--editing .MuiSelect-select, & .MuiDataGrid-cell--editing .MuiNativeSelect-select': {
-    backgroundColor: '#151d30 !important',
-    color: '#e2e8f0 !important',
-    WebkitTextFillColor: '#e2e8f0 !important', // 🚨 บังคับสีตัวอักษร Dropdown
+  "& .MuiDataGrid-columnHeader": {
+    backgroundColor: `${T.surface} !important`,
   },
-};
+  "& .MuiDataGrid-filler": {
+    backgroundColor: `${T.surface} !important`,
+  },
+
+  // 2. จัดการแถวตอนแก้ไข
+  "& .MuiDataGrid-row.Mui-editing": {
+    backgroundColor: `${T.surface} !important`,
+    "& .MuiDataGrid-cell": {
+      backgroundColor: `${T.surface} !important`,
+    },
+  },
+
+  "& .MuiDataGrid-cell--editing .MuiInputBase-root": {
+    backgroundColor: `${T.surface} !important`,
+    color: `${T.text} !important`,
+  },
+  "& .MuiSelect-select": {
+    backgroundColor: `${T.surface} !important`,
+    color: `${T.text} !important`,
+  },
+  "& .MuiDataGrid-cell--editing .MuiSvgIcon-root": {
+    color: `${T.accent} !important`,
+  },
+  "& .MuiDataGrid-cell--editing .MuiInputBase-input": {
+    backgroundColor: `${T.surface} !important`,
+    color: `${T.text} !important`,
+    WebkitTextFillColor: `${T.text} !important`,
+    padding: "0 10px !important",
+  },
+  "& .MuiDataGrid-cell--editing .MuiSelect-select, & .MuiDataGrid-cell--editing .MuiNativeSelect-select":
+    {
+      backgroundColor: `${T.surface} !important`,
+      color: `${T.text} !important`,
+      WebkitTextFillColor: `${T.text} !important`,
+    },
+
+  // ── แถม: ปรับสี Scrollbar ให้เข้ากับธีม (สำหรับ Chrome/Edge/Safari) ──
+  "& ::-webkit-scrollbar": {
+    width: "8px",
+    height: "8px",
+  },
+  "& ::-webkit-scrollbar-track": {
+    background: T.bg,
+  },
+  "& ::-webkit-scrollbar-thumb": {
+    background: isDarkMode ? "#334155" : "#cbd5e1",
+    borderRadius: "10px",
+  },
+  "& ::-webkit-scrollbar-thumb:hover": {
+    background: T.accent,
+  },
+
+  // 🎯 ล้างพื้นหลังที่ติดมากับ MUI ให้หมด
+  '& .MuiInputBase-root, & .MuiInputBase-input': {
+    backgroundColor: 'transparent !important', 
+    color: `${T.text} !important`,
+    WebkitTextFillColor: `${T.text} !important`,
+    border: 'none !important',
+    outline: 'none !important',
+  },
+
+  // 🎯 สำหรับช่อง Input ตอนพิมพ์
+  '& .MuiDataGrid-editInputCell': {
+    backgroundColor: `${T.surface} !important`, // ใช้สีเดียวกับพื้นผิวตาราง
+    color: `${T.text} !important`,
+    '& input': {
+      backgroundColor: 'transparent !important',
+      color: `${T.text} !important`,
+      WebkitTextFillColor: `${T.text} !important`,
+    }
+  },
+
+  // 🎯 สำหรับพวก Date Picker และ Select ที่ชอบสีเพี้ยน
+  '& .MuiDataGrid-cell--editing .MuiInputBase-input, & .MuiDataGrid-cell--editing .MuiSelect-select': {
+    backgroundColor: 'transparent !important',
+    color: `${T.text} !important`,
+    WebkitTextFillColor: `${T.text} !important`,
+    padding: '0 10px !important',
+    // 💡 สำคัญ: บังคับไอคอนและตัวเลือกในระบบให้เปลี่ยนตามโหมด
+    colorScheme: isDarkMode ? 'dark !important' : 'light !important', 
+  },
+
+  // 🎯 ป้องกัน Browser Autofill พ่นสีขาวใส่ (ตัวการหลัก!)
+  '& input:-webkit-autofill, & input:-webkit-autofill:hover, & input:-webkit-autofill:focus': {
+    WebkitBoxShadow: `0 0 0 1000px ${T.surface} inset !important`,
+    WebkitTextFillColor: `${T.text} !important`,
+    transition: 'background-color 5000s ease-in-out 0s',
+  },
+  '& .MuiDataGrid-editInputCell input': {
+  all: 'unset', // ล้างค่าพื้นฐานจาก Browser ทิ้งทั้งหมด
+  width: '100%',
+  height: '100%',
+  padding: '0 10px',
+  backgroundColor: 'transparent !important',
+  color: `${T.text} !important`,
+  WebkitTextFillColor: `${T.text} !important`,
+},
+// ── ☢️ THE NUCLEAR OPTION FOR EDITING ──
+  '& .MuiDataGrid-cell--editing': {
+    backgroundColor: `${T.surface} !important`,
+    color: `${T.text} !important`,
+  },
+
+  // 🎯 เจาะจงไปที่ทุกลูกสมุนที่อยู่ในช่องที่กำลังแก้ไข
+  '& .MuiDataGrid-editInputCell, & .MuiInputBase-root, & .MuiInputBase-input': {
+    backgroundColor: 'transparent !important',
+    background: 'none !important',
+    color: `${T.text} !important`,
+    WebkitTextFillColor: `${T.text} !important`, // บังคับ Chrome
+  },
+
+  // 🎯 สำหรับช่อง Date/Select โดยเฉพาะ
+  '& .MuiDataGrid-cell--editing input[type="date"], & .MuiDataGrid-cell--editing select': {
+    backgroundColor: 'transparent !important',
+    color: `${T.text} !important`,
+    colorScheme: isDarkMode ? 'dark' : 'light', // บังคับ UI ระบบให้เปลี่ยนสี
+  },
+});

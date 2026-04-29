@@ -1,8 +1,15 @@
 @import "tailwindcss";
 
+/* 💡 กำหนดค่าเริ่มต้นเป็นโหมดสว่าง */
 :root {
   --background: #ffffff;
   --foreground: #171717;
+}
+
+/* 💡 ถ้ามี class "dark" ที่แท็ก <html> หรือ <body> ให้เปลี่ยนเป็นสีมืด */
+.dark {
+  --background: #0a0a0a;
+  --foreground: #ededed;
 }
 
 @theme inline {
@@ -12,15 +19,36 @@
   --font-mono: var(--font-geist-mono);
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
-}
-
 body {
-  background: var(--background);
+  /* 💡 เปลี่ยนเป็น background-color และใช้สีพื้นหลังที่สอดคล้องกับธีม */
+  background-color: var(--background);
   color: var(--foreground);
   font-family: Arial, Helvetica, sans-serif;
+  transition: background-color 0.3s ease; /* เพิ่มความนุ่มนวลตอนสลับธีม */
+}
+
+/* 🎯 จุดตาย: ล้างสีพื้นหลังของ Input ที่ติดมาจาก Browser */
+input, select, textarea {
+  background-color: transparent;
+  color: inherit;
+}
+
+input:-webkit-autofill,
+input:-webkit-autofill:hover,
+input:-webkit-autofill:focus,
+input:-webkit-autofill:active {
+  -webkit-transition: background-color 5000s ease-in-out 0s;
+  -webkit-text-fill-color: inherit !important;
+}
+
+.MuiDataGrid-root input {
+  background-color: transparent !important;
+  background: none !important;
+  box-shadow: none !important;
+  appearance: none !important;
+}
+
+/* 🎯 ล้างสีขาว/ดำของ Browser ตอนกดเลือกวันที่ */
+input[type="date"]::-webkit-calendar-picker-indicator {
+  filter: var(--calendar-filter); /* เดี๋ยวเราไปตั้งค่าใน GridStyles */
 }

@@ -6,23 +6,18 @@ import CloudUploadIcon from '@mui/icons-material/CloudUpload';
 import CheckCircleIcon from '@mui/icons-material/CheckCircle';
 import PictureAsPdfIcon from '@mui/icons-material/PictureAsPdf';
 import DownloadIcon from '@mui/icons-material/Download';
-
+import { useAppTheme } from '../app/context/ThemeContext';
 // คุมโทนสีตาม UI เดิมของคุณ
-const T = {
-    surface: '#0e1525',
-    surface2: '#151d30',
-    border: 'rgba(99,179,237,0.12)',
-    accent3: '#8b5cf6', 
-    text: '#e2e8f0',
-    muted: '#64748b',
-    success: '#10b981',
-};
+interface StatementReconcilerProps {
+  onSuccess?: () => void; // ใส่ ? ไว้แปลว่า จะส่งหรือไม่ส่งมาก็ได้
+}
+
 
 export default function StatementReconciler() {
     const [file, setFile] = useState<File | null>(null);
     const [status, setStatus] = useState<'idle' | 'processing' | 'completed'>('idle');
     const [downloadUrl, setDownloadUrl] = useState<string | null>(null);
-
+    const { T, isDarkMode } = useAppTheme();
     const onDrop = useCallback((acceptedFiles: File[]) => {
         if (acceptedFiles.length > 0) {
             console.log("📁 เลือกไฟล์แล้ว:", acceptedFiles[0].name);
@@ -92,7 +87,7 @@ export default function StatementReconciler() {
                     background: `linear-gradient(135deg, ${T.accent3}, #a855f7)`, 
                     display: 'flex', alignItems: 'center', justifyContent: 'center' 
                 }}>
-                    <PictureAsPdfIcon sx={{ color: 'white', fontSize: 20 }} />
+                    <PictureAsPdfIcon sx={{ color: T.text , fontSize: 20 }} />
                 </Box>
                 <Box>
                     <Typography sx={{ fontWeight: 700, fontSize: 17, color: T.text }}>Bank Statement Verifier</Typography>
@@ -107,7 +102,7 @@ export default function StatementReconciler() {
                 background: T.surface2, mb: 3, transition: '0.2s'
             }}>
                 <input {...getInputProps()} />
-                <CloudUploadIcon sx={{ fontSize: 40, color: T.accent3, mb: 1.5 }} />
+                <CloudUploadIcon sx={{ fontSize: 40, color: T.text , mb: 1.5 }} />
                 <Typography sx={{ color: T.text, fontWeight: 500 }}>
                     {file ? file.name : 'ลากไฟล์ Statement PDF มาวางที่นี่'}
                 </Typography>

@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect } from "react";
+import { useAppTheme } from '../app/context/ThemeContext';
 
 interface AccountOption {
   id: number;
@@ -22,7 +23,7 @@ export function SearchableAccountSelect({ options, selectedValue, onChange, plac
   const [isOpen, setIsOpen] = useState(false);
   const [searchTerm, setSearchTerm] = useState("");
   const dropdownRef = useRef<HTMLDivElement>(null);
-
+  const { T, isDarkMode } = useAppTheme();
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
       if (dropdownRef.current && !dropdownRef.current.contains(event.target as Node)) {
@@ -52,22 +53,25 @@ export function SearchableAccountSelect({ options, selectedValue, onChange, plac
   );
 
   return (
-    // 💡 1. กล่องนอกสุด: เอา h-full และ flex ออก ปล่อยให้มันเป็นแค่จุดเกาะ (relative) ธรรมดา
     <div className="relative w-full" ref={dropdownRef}>
       
-      {/* 💡 2. กล่องแสดงผล: จัดให้อยู่ตรงกลาง (items-center) และเอา className ที่โยนมาจากฟอร์มมาใช้ */}
+      {/* 💡 1. กล่องแสดงผล: จัดการลบ bg/border ที่ถูกฝังตายตัวออก */}
       <div 
         className={`flex items-center w-full cursor-text focus-within:ring-1 focus-within:ring-[#3b82f6] focus-within:border-[#3b82f6] transition-all
-          ${className ? className : "bg-[#070b14] border border-[rgba(99,179,237,0.3)] rounded-lg px-2 py-1.5 text-xs"}
+          ${className ? className : "border rounded-lg px-2 py-1.5 text-xs"}
         `}
+        // 💡 ใส่สีพื้นหลังและสีขอบด้วย T.bg / T.border (กรณีที่ไม่ได้ส่ง className เข้ามา)
+        style={!className ? { backgroundColor: T.bg, borderColor: T.border } : {}}
         onClick={() => setIsOpen(true)}
       >
-        <span className="text-[#ffffff] mr-2 flex-shrink-0 flex items-center justify-center">🔍</span>
+        {/* ไอคอนแว่นขยาย เปลี่ยนเป็น T.muted จะได้ไม่แยงตา */}
+        <span className="mr-2 flex-shrink-0 flex items-center justify-center" style={{ color: T.muted }}>🔍</span>
         
-        {/* 💡 3. ตัวช่องกรอก: สั่ง p-0 m-0 border-none เพื่อไม่ให้มันไปแอบดันกล่องให้เบี้ยว */}
+        {/* 💡 2. ตัวช่องกรอก: ให้ตัวหนังสือดึงสีจาก T.text เสมอ */}
         <input
           type="text"
-          className="w-full bg-transparent text-[#ffffff] placeholder-[#ffffff] focus:outline-none p-0 m-0 border-none ring-0"
+          className="w-full bg-transparent focus:outline-none p-0 m-0 border-none ring-0"
+          style={{ color: T.text }} // 💡 สีตัวหนังสือตอนพิมพ์
           placeholder={selectedAccount ? `${getDisplayName(selectedAccount)} (${selectedAccount.account_no})` : placeholder}
           value={searchTerm}
           onChange={(e) => {   
@@ -80,8 +84,9 @@ export function SearchableAccountSelect({ options, selectedValue, onChange, plac
         {/* ปุ่ม (X) เพื่อล้างค่า */}
         {searchTerm && (
           <button 
-            type="button" // 💡 4. ใส่ type="button" กันเหนียว ไม่ให้มันเผลอกด Submit ฟอร์มตอนคลิกล้างค่า
-            className="text-[#64748b] hover:text-[#ef4444] ml-2 flex-shrink-0 flex items-center justify-center"
+            type="button" 
+            className="ml-2 flex-shrink-0 flex items-center justify-center hover:opacity-70 transition-opacity"
+            style={{ color: T.muted }} // 💡 สีปุ่มกากบาท
             onClick={(e) => {
               e.preventDefault();
               e.stopPropagation();
@@ -95,33 +100,47 @@ export function SearchableAccountSelect({ options, selectedValue, onChange, plac
 
       {/* ── ลิสต์ Dropdown ── */}
       {isOpen && (
-        <div className="absolute top-full left-0 z-50 w-full min-w-[250px] mt-1 bg-[#0f172a] border border-[#3b82f6]/50 rounded-lg shadow-[0_4px_20px_rgba(0,0,0,0.5)] max-h-[250px] overflow-y-auto custom-scrollbar">
+        <div 
+          className="absolute top-full left-0 z-50 w-full min-w-[250px] mt-1 rounded-lg shadow-[0_4px_20px_rgba(0,0,0,0.15)] max-h-[250px] overflow-y-auto custom-scrollbar"
+          // 💡 3. กล่อง Dropdown ใช้ T.surface และ T.border
+          style={{ backgroundColor: T.surface, border: `1px solid ${T.border}` }}
+        >
           {filteredOptions.length > 0 ? (
             <ul className="py-1">
-              {filteredOptions.map((opt, index) => (
-                <li
-                  key={`${opt.id || 'no-id'}-${opt.account_no || 'no-acc'}-${index}`}
-                  className={`px-3 py-2 cursor-pointer transition-colors text-sm border-b border-[rgba(99,179,237,0.05)] last:border-0
-                    ${selectedValue === opt.id ? "bg-[#3b82f6]/20 text-white" : "text-[#94a3b8] hover:bg-[#1e293b] hover:text-[#93c5fd]"}`}
-                  onClick={() => {
-                    onChange(opt.id);
-                    setSearchTerm("");
-                    setIsOpen(false); 
-                  }}
-                >
-                  <div className="flex flex-col">
-                    <span className="font-bold text-white">
-                      {getDisplayName(opt)}
-                    </span>
-                    <span className="text-xs text-[#64748b] mt-0.5">
-                      {opt.account_no} • {getDisplayGroup(opt)}
-                    </span>
-                  </div>
-                </li>
-              ))}
+              {filteredOptions.map((opt, index) => {
+                // 💡 เช็คว่าบัญชีนี้กำลังถูกเลือกอยู่ไหม
+                const isSelected = selectedValue === opt.id;
+                
+                return (
+                  <li
+                    key={`${opt.id || 'no-id'}-${opt.account_no || 'no-acc'}-${index}`}
+                    // เอาสี hover แบบตายตัวออก ใช้ opacity ช่วยแทน
+                    className="px-3 py-2 cursor-pointer transition-all text-sm border-b last:border-0 hover:opacity-80"
+                    style={{
+                      borderColor: T.border, // เส้นคั่นระหว่างรายการ
+                      // 💡 ถ้าถูกเลือก ให้พื้นหลังเป็นสีฟ้าอ่อนๆ (ใช้ hex + ความโปร่งใส 20%)
+                      backgroundColor: isSelected ? `${T.accent}33` : 'transparent',
+                    }}
+                    onClick={() => {
+                      onChange(opt.id);
+                      setSearchTerm("");
+                      setIsOpen(false); 
+                    }}
+                  >
+                    <div className="flex flex-col">
+                      <span className="font-bold" style={{ color: isSelected ? T.accent : T.text }}>
+                        {getDisplayName(opt)}
+                      </span>
+                      <span className="text-xs mt-0.5" style={{ color: T.muted }}>
+                        {opt.account_no} • {getDisplayGroup(opt)}
+                      </span>
+                    </div>
+                  </li>
+                );
+              })}
             </ul>
           ) : (
-            <div className="px-4 py-3 text-sm text-[#64748b] text-center">
+            <div className="px-4 py-3 text-sm text-center" style={{ color: T.muted }}>
               ไม่พบบัญชีที่ค้นหา
             </div>
           )}

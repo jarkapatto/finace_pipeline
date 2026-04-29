@@ -1,5 +1,5 @@
 import { GridColDef, GridRenderCellParams } from '@mui/x-data-grid';
-import { Chip, Typography } from '@mui/material';
+import { Box, Chip, IconButton, Typography } from '@mui/material';
 
 
 const parseDateString = (val: any) => {
@@ -35,11 +35,15 @@ const setDateToIsoString = (value: any, row: any, field: string) => {
   }
   return { ...row, [field]: value };
 };
-export const getInvoiceColumns = (bankOptions: any[] = []): GridColDef[] => [
+export const getInvoiceColumns = (
+  bankOptions: any[] = [], 
+  handleDeleteClick: (id: number) => void,
+  handleToggleStatus: (id: number, currentStatus: boolean) => void
+): GridColDef[] => [
   { 
     field: 'actual_pay_date', 
     headerName: 'วันที่จ่าย', 
-    width: 110, 
+    width: 120, 
     editable: true,
     type: 'date',
     valueGetter: (value) => parseDateString(value),
@@ -49,7 +53,7 @@ export const getInvoiceColumns = (bankOptions: any[] = []): GridColDef[] => [
   { 
     field: 'pay_date', 
     headerName: 'วันที่สั่งจ่าย', 
-    width: 110, 
+    width: 120, 
     editable: true,
     type: 'date',
     valueGetter: (value) => parseDateString(value), 
@@ -64,14 +68,14 @@ export const getInvoiceColumns = (bankOptions: any[] = []): GridColDef[] => [
     type: 'singleSelect',
     valueOptions: bankOptions // 👈 ใช้ข้อมูลจาก Database
   },
-  { field: 'print_no', headerName: 'เลขที่พิมพ์', width: 150, editable: true },
-  { field: 'pv_no', headerName: 'pv_no', width: 130, editable: true },
+  { field: 'print_no', headerName: 'เลขที่พิมพ์', width: 100, editable: true },
+  { field: 'pv_no', headerName: 'pv_no', width: 100, editable: true },
   { field: 'details', headerName: 'รายละเอียด ', width: 200, editable: true },
-  { field: 'receiver', headerName: 'ผู้รับเงิน ', width: 180, editable: true },
+  { field: 'receiver', headerName: 'ผู้รับเงิน ', width: 170, editable: true },
   { 
     field: 'amount', 
     headerName: 'จำนวนเงิน ', 
-    width: 140, 
+    width: 120, 
     type: 'number', 
     editable: true,
     valueFormatter: (value) => {
@@ -82,23 +86,55 @@ export const getInvoiceColumns = (bankOptions: any[] = []): GridColDef[] => [
   { 
     field: 'check_passed_date', 
     headerName: 'วันที่เช็คผ่าน', 
-    width: 100, 
+    width: 120, 
     editable: true,
     type: 'date',
     valueGetter: (value) => parseDateString(value),
     valueFormatter: (value, row) => formatDateToThaiString({ value }),
     valueSetter: (value, row) => setDateToIsoString(value, row, 'check_passed_date')
   }, 
-  { 
-    field: 'is_processed', 
-    headerName: 'ผ่าน ✅', 
-    type: 'boolean', 
+  {
+    field: 'is_processed',
+    headerName: 'ผ่าน ✅',
     width: 120,
-    editable: true,
-    renderCell: (params: GridRenderCellParams) => (
-      params.value ? 
-      <Chip label="ผ่านแล้ว" color="success" size="small" variant="outlined" /> : 
-      <Chip label="รอดำเนินการ" color="warning" size="small" variant="outlined" />
-    )
+    // ไม่ต้องใส่ editable: true ก็ได้ครับ เพราะเราจะใช้ปุ่ม Chip กดสลับค่าตรงๆ เลย ไวกว่า
+    renderCell: (params: any) => {
+      const isPaid = params.row.is_processed;
+      return (
+        <Chip 
+          label={isPaid ? "ผ่านแล้ว" : "รอดำเนินการ"} 
+          color={isPaid ? "success" : "warning"} 
+          size="small" 
+          variant="outlined" 
+          // 💡 เสียบฟังก์ชันคลิกอันเดิมกลับเข้าไป!
+          onClick={() => handleToggleStatus(params.row.id, isPaid)} 
+          sx={{ 
+            fontWeight: 600,
+            cursor: 'pointer', // ให้เมาส์เปลี่ยนเป็นรูปนิ้วตอนชี้
+            transition: 'all 0.2s',
+            '&:hover': {
+              backgroundColor: isPaid ? 'rgba(46, 125, 50, 0.1)' : 'rgba(237, 108, 2, 0.1)',
+            }
+          }}
+        />
+      );
+    }
   },
+  {
+    field: 'actions',
+    headerName: 'จัดการ',
+    width: 80,
+    sortable: false,
+    renderCell: (params: any) => (
+      <IconButton 
+        onClick={() => handleDeleteClick(params.row.id)}
+        sx={{ 
+          color: '#ef4444', // สีแดง
+          '&:hover': { background: 'rgba(239, 68, 68, 0.1)' }
+        }}
+      >
+        🗑️
+      </IconButton>
+    )
+  }
 ];

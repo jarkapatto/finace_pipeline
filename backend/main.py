@@ -1,4 +1,5 @@
-from fastapi import FastAPI, UploadFile, File, BackgroundTasks, HTTPException, Depends
+from fastapi import FastAPI, UploadFile, File, BackgroundTasks, HTTPException, Depends, Request, APIRouter, Query, Depends
+import psycopg2
 from sqlalchemy.orm import sessionmaker, Session
 import sys
 import os
@@ -6,25 +7,35 @@ import json
 import time
 import shutil
 import pandas as pd
-from sqlalchemy import UniqueConstraint, create_engine, Column, Integer, String, Float, Boolean, text, DateTime, Date, func 
+from sqlalchemy import UniqueConstraint, create_engine, Column, Integer, String, Float, Boolean, text, DateTime, Date, func, extract, desc, cast
 from sqlalchemy.ext.declarative import declarative_base
+from sqlalchemy.exc import IntegrityError
 from google import genai
 from pdf2image import convert_from_path
 from fastapi.middleware.cors import CORSMiddleware
 import io
-from fastapi.responses import StreamingResponse ,FileResponse
-from sqlalchemy import desc
-from reconcile_statement import run_reconcile
+from fastapi.responses import StreamingResponse ,FileResponse, Response
+from reconcile_statement import DB_CONFIG, run_reconcile
 sys.path.insert(0, os.path.abspath(os.path.dirname(__file__)))
 import fitz
 from pydantic import BaseModel
 from typing import Optional
 from datetime import date, datetime, time, timedelta
-from fastapi import Request
-from sqlalchemy import func
 import traceback
-from config import settings
-
+from config import settings 
+from openpyxl import Workbook
+from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
+from io import BytesIO
+from fastapi import Query, Depends, Response
+from sqlalchemy import extract, cast, Date
+from sqlalchemy.orm import Session
+from io import BytesIO
+from openpyxl import Workbook
+from openpyxl.styles import PatternFill, Font, Alignment
+import datetime
+from datetime import datetime
+from openpyxl.utils import get_column_letter
+from typing import Optional
 
 
 # --- 1. SETTINGS & DATABASE SETUP ---
@@ -67,6 +78,11 @@ class BankAccountDB(Base):
     current_balance = Column(Float, default=0.0) 
     is_active = Column(Boolean, default=True)
 
+class BankUpdatePayload(BaseModel):
+    is_active: Optional[bool] = None
+    company_group: Optional[str] = None
+    current_balance: Optional[float] = None
+
 class BankTransactionDB(Base):
     __tablename__ = "bank_transactions"
 
@@ -90,6 +106,7 @@ def get_db():
     finally:
         db.close()
 
+router = APIRouter()
 app = FastAPI()
 app.add_middleware(
     CORSMiddleware,
@@ -214,58 +231,30 @@ async def update_invoice(invoice_id: int, request: Request, db: Session = Depend
     new_status = bool(data.get("is_processed", old_status))
     print(f"🔄 สถานะ: {old_status} -> {new_status}")
 
-    # 2. ค้นหาบัญชีธนาคาร (ด่านที่มักจะพลาด)
-    ac_no_to_find = str(invoice.ac_no).strip()
-    bank = db.query(BankAccountDB).filter(BankAccountDB.account_no == ac_no_to_find).first()
-    print(f"🏦 บัญชีที่ต้องการ: '{ac_no_to_find}' | เจอใน DB ไหม? -> {'✅ เจอ' if bank else '❌ ไม่เจอ'}")
-
-    # 3. อัปเดตข้อมูล Invoice หลัก
+    # 2. อัปเดตข้อมูล Invoice หลัก
     for key, value in data.items():
         if key != 'id': setattr(invoice, key, value)
+    
     invoice.is_processed = new_status
 
-    # 4. 🚀 เริ่มกระบวนการจด Transaction (จะทำก็ต่อเมื่อสถานะเปลี่ยนเท่านั้น)
-    if bank and (old_status != new_status):
-        # ล้างลูกน้ำในจำนวนเงิน
-        raw_amount = str(invoice.amount).replace(',', '') if invoice.amount else '0'
-        tx_amount = float(raw_amount)
-
-        if old_status == False and new_status == True:
-            # ✅ ติ๊กถูก = เงินออก
-            new_tx = BankTransactionDB(
-                account_no=bank.account_no,
-                amount_in=0.0,
-                amount_out=tx_amount,
-                balance_after=bank.current_balance,
-                reference_id=invoice.id,
-                note=f"จ่ายเช็ค: {invoice.pv_no or ''}"
-            )
-            db.add(new_tx)
-            print(f"📝 จด Transaction: [เงินออก] {tx_amount} บาท")
-
-        elif old_status == True and new_status == False:
-            # ❌ ติ๊กออก = คืนเงินเข้า
-            new_tx = BankTransactionDB(
-                account_no=bank.account_no,
-                amount_in=tx_amount,
-                amount_out=0.0,
-                balance_after=bank.current_balance,
-                reference_id=invoice.id,
-                note="ยกเลิกการจ่ายเช็ค (คืนเงิน)"
-            )
-            db.add(new_tx)
-            print(f"📝 จด Transaction: [คืนเงินเข้า] {tx_amount} บาท")
+    # 3. จัดการวันที่เช็คผ่าน (บันทึกไว้ดูเป็นประวัติเฉยๆ)
+    if old_status == False and new_status == True:
+        invoice.check_passed_date = datetime.now().date()
+    elif old_status == True and new_status == False:
+        invoice.check_passed_date = None
 
     try:
         db.commit()
-        print("✅ บันทึกทุกอย่างสำเร็จ!")
+        print("✅ บันทึก Invoice สำเร็จ! (ไม่มีการยุ่งกับยอดเงินบัญชีธนาคาร)")
         return {"status": "success"}
     except Exception as e:
         db.rollback()
         print(f"❌ [ERROR]: {str(e)}")
         return {"error": str(e)}
-# --- 3. CORE LOGIC (ยกมาจากของเดิมคุณ) ---
+    
 
+
+# --- 3. CORE LOGIC (ยกมาจากของเดิมคุณ) ---
 def parse_data_with_gemini_vision(file_path):
     try:
         images = convert_from_path(file_path, first_page=1, last_page=1)
@@ -334,6 +323,7 @@ def parse_statement_with_gemini(file_path):
         1. **reference_no**: ให้มองหาในคอลัมน์ 'รายการ' หรือ 'Description'
         - สกัดเฉพาะรหัสที่อยู่หลังคำว่า "รายละเอียดของรายการ :" 
         - ตัวอย่างเช่น: "E86900017", "OE6900125", "PV1385-06", "PV1385-08"
+        - ตัวเลขรหัส "PV1385-06" หรือ อื่นๆ ที่มีรูปแบบคล้ายกัน ให้เปลี่ยนเครื่องหมายขีดกลาง (-) เป็น (/) แล้วส่งกลับ เช่น "PV1385/06" แล้วส่งกลับเป็น "PV1385/06" เพื่อให้ตรงกับเลขที่พิมพ์ใน Excel 
         - ข้อมูลนี้สำคัญมาก เพราะต้องใช้จับคู่กับคอลัมน์ 'เลขที่พิมพ์' ใน Excel
 
         2. **date**: ดึงวันที่จากช่อง "วันที่มีผล/วันที่หักเงิน" 
@@ -347,7 +337,7 @@ def parse_statement_with_gemini(file_path):
         ตัวอย่างผลลัพธ์:
         [
         {"reference_no": "E86900017", "date": "2026-04-15", "amount": 23074.00, "receiver_name": "นาย สมชาย ตริยางกูรศรี"},
-        {"reference_no": "PV1385-06", "date": "2026-04-01", "amount": 30000.00, "receiver_name": "นางวิภา เหลาอยู่คง"}
+        {"reference_no": "PV1385/06", "date": "2026-04-01", "amount": 30000.00, "receiver_name": "นางวิภา เหลาอยู่คง"} 
         ]
         """
         
@@ -393,7 +383,22 @@ def save_to_db(data):
         return False
     finally:
         db.close()
-
+# Backend (FastAPI)
+@app.delete("/api/invoices/{invoice_id}")
+def delete_invoice(invoice_id: int):
+    try:
+        conn = psycopg2.connect(**DB_CONFIG)
+        cur = conn.cursor()
+        
+        # 💡 สั่งลบข้อมูลจากฐานข้อมูล
+        cur.execute("DELETE FROM invoices WHERE id = %s", (invoice_id,))
+        conn.commit()
+        
+        cur.close()
+        conn.close()
+        return {"message": "Deleted successfully"}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
 # --- 4. API ENDPOINTS ---
 
 @app.get("/")
@@ -505,163 +510,457 @@ class BalanceUpdate(BaseModel):
     current_balance: float
 
 # แก้ที่ Path และ Parameter
-@app.put("/api/banks/{bank_id:int}") 
-async def update_bank_balance(bank_id: int, data: BalanceUpdate, db: Session = Depends(get_db)):
-    try:
-        # 💡 เปลี่ยนจากหาด้วย account_no เป็นหาด้วย id (Primary Key)
-        bank = db.query(BankAccountDB).filter(BankAccountDB.id == bank_id).first()
-        
-        if not bank:
-            raise HTTPException(status_code=404, detail=f"ไม่พบบัญชี ID: {bank_id}")
 
-        old_balance = bank.current_balance if bank.current_balance is not None else 0.0
-        new_balance = data.current_balance
-        diff = new_balance - old_balance
-
-        # อัปเดตยอดเงิน
-        bank.current_balance = new_balance
-
-        # จด Statement (ใช้ bank.account_no ที่ดึงมาจาก DB ได้เลย)
-        if diff != 0:
-            new_tx = BankTransactionDB(
-                account_no=bank.account_no, 
-                amount_in=diff if diff > 0 else 0.0,
-                amount_out=abs(diff) if diff < 0 else 0.0,
-                balance_after=new_balance,
-                reference_id="MANUAL",
-                note="ปรับปรุงยอดเงินด้วยมือ"
-            )
-            db.add(new_tx)
-
-        db.commit()
-        return {"status": "success", "new_balance": bank.current_balance}
-
-    except Exception as e:
-        db.rollback()
-        print(f"❌ [API ERROR]: {str(e)}")
-        raise HTTPException(status_code=500, detail=str(e))
     
 @app.get("/api/export-cashflow-table")
 def export_cashflow_table(db: Session = Depends(get_db)):
     try:
-        # 1. กำหนดช่วงวันที่ (วันนี้ ถึง วันนี้+7)
+        # 1. เตรียมข้อมูลวันที่
         today = datetime.now().date()
-        date_range = [today + timedelta(days=i) for i in range(8)]
-        date_cols = [d.strftime('%Y-%m-%d') for d in date_range]
-        
-        # 💡 เปลี่ยนตรงนี้: ดึง Invoice ทั้งหมดที่ pay_date อยู่ใน list date_cols ของเรา
-        # ไม่สนว่า is_processed จะเป็น True หรือ False
-        invoices = db.query(Invoice).filter(Invoice.pay_date.in_(date_cols)).all()
-
-        banks = db.query(BankAccountDB).order_by(BankAccountDB.id.asc()).all()
-        data_list = []
-
-        for bank in banks:
-            clean_bank_acc = str(bank.account_no).strip()
-            
-            row = {
-                "กลุ่มธุรกิจ": bank.company_group,
-                "A/C (บัญชี)": f"{bank.account_name} ({clean_bank_acc})",
-                "ยอดปัจจุบัน (TODAY)": bank.current_balance
-            }
-            
-            # เราจะสร้าง Projection แบบ Dynamic
-            running_balance = bank.current_balance
-            
-            for d_str in date_cols:
-                # รวมยอดเงินออกของบัญชีนี้ ในวันที่นี้
-                day_amount = sum(
-                    inv.amount for inv in invoices 
-                    if str(inv.ac_no).strip() == clean_bank_acc 
-                    and str(inv.pay_date).strip() == d_str
-                )
-                
-                # แสดงเป็นยอดติดลบในแต่ละช่องวันที่
-                row[d_str] = -day_amount if day_amount > 0 else 0
-                
-                # 💡 ถ้าเป็นยอดของ "วันนี้" เราจะไม่หัก balance (เพราะยอด balance ปัจจุบันมันหักไปแล้วตอนติ๊กถูก)
-                # แต่ถ้าเป็นยอด "พรุ่งนี้เป็นต้นไป" เราจะหักเพื่อดู Projection
-                if d_str != date_cols[0]: 
-                    running_balance -= day_amount
-            
-            row["ยอดคงเหลือ (PROJ.)"] = running_balance
-            data_list.append(row)
-
-        # แปลงเป็น Excel
-        df = pd.DataFrame(data_list)
-        output = io.BytesIO()
-        with pd.ExcelWriter(output, engine='openpyxl') as writer:
-            df.to_excel(writer, index=False, sheet_name='Cashflow_Projection')
-        output.seek(0)
-        
-        return StreamingResponse(
-            output,
-            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            headers={"Content-Disposition": f"attachment; filename=CashFlow_Full_{today}.xlsx"}
-        )
-    except Exception as e:
-        print(f"❌ [EXPORT ERROR]: {str(e)}")
-        raise HTTPException(status_code=500, detail=str(e))
-    
-
-
-@app.get("/api/banks")
-def get_bank_accounts(db: Session = Depends(get_db)):
-    print("🚀 [1] หน้าบ้านเรียก API /api/banks เข้ามาแล้ว!")
-    try:
-        banks = db.query(BankAccountDB).filter(BankAccountDB.is_active == True).all()
-        print(f"🏦 [2] เจอข้อมูลบัญชีตั้งต้น: {len(banks)} บัญชี")
-        
-        if not banks:
-            print("⚠️ [จบงาน] ไม่เจอบัญชีเลย (อาจจะถูกปิด is_active หมด)")
-            return []
-
-        result = []
-        today = date.today()
         day_minus_1 = today - timedelta(days=1)
         day_minus_2 = today - timedelta(days=2)
         
-        # 💡 สร้างตัวแปร End of Day (23:59:59.999999) เพื่อกวาดรายการของวันนั้นให้ครบ
-        eod_minus_1 = datetime.combine(day_minus_1, time.max)
-        eod_minus_2 = datetime.combine(day_minus_2, time.max)
+        # ช่วงวันที่สำหรับจ่ายเงิน (วันนี้ + อีก 9 วันข้างหน้า = 10 วัน)
+        dues_dates = [today + timedelta(days=i) for i in range(10)]
         
-        print(f"📅 [3] ขอบเขตเวลา: T-1 (<= {eod_minus_1}), T-2 (<= {eod_minus_2})")
+        thai_months = ["", "ม.ค.", "ก.พ.", "มี.ค.", "เม.ย.", "พ.ค.", "มิ.ย.", "ก.ค.", "ส.ค.", "ก.ย.", "ต.ค.", "พ.ย.", "ธ.ค."]
+        def format_thai(d): return f"{d.day} {thai_months[d.month]} {str(d.year)[-2:]}"
+
+        # 🎯 ชื่อคอลัมน์
+        col_t2 = format_thai(day_minus_2)
+        col_t1 = format_thai(day_minus_1)
+        col_today_bal = format_thai(today) + " " # ใส่ Space กัน Key ซ้ำ
+        
+        col_dues = [format_thai(d) for d in dues_dates]
+        cols = ["Bank Account", col_t2, col_t1, col_today_bal] + col_dues + ["Balance"]
+        
+        # 🎯 ดึงบิลที่รอชำระ
+        pending_invoices = db.query(Invoice).filter(Invoice.is_processed == False).all()
+        
+        # 🎯 ดึงเฉพาะบัญชีที่เปิดใช้งานอยู่
+        banks = db.query(BankAccountDB).filter(BankAccountDB.is_active == True).all() 
+        banks.sort(key=lambda x: (x.company_group or "อื่นๆ", x.id))
+
+        data_list = []
+        current_group = None
+        group_totals = {c: 0 for c in cols if c != "Bank Account"}
+        grand_totals = {c: 0 for c in cols if c != "Bank Account"}
+
+        def add_subtotal(group_name, totals):
+            row = {"Bank Account": f"รวม {group_name}"}
+            for k, v in totals.items(): row[k] = v
+            data_list.append(row)
 
         for bank in banks:
-            # 💡 ดึงของ 1 วันก่อน โดยใช้ eod_minus_1
-            bal_1 = db.query(BankTransactionDB).filter(
-                BankTransactionDB.account_no == bank.account_no,
-                BankTransactionDB.transaction_date <= eod_minus_1
-            ).order_by(desc(BankTransactionDB.transaction_date), desc(BankTransactionDB.id)).first()
+            grp = bank.company_group or "อื่นๆ"
+            if current_group != grp:
+                if current_group is not None: add_subtotal(current_group, group_totals)
+                current_group = grp
+                for k in group_totals: group_totals[k] = 0
 
-            # 💡 ดึงของ 2 วันก่อน โดยใช้ eod_minus_2
-            bal_2 = db.query(BankTransactionDB).filter(
-                BankTransactionDB.account_no == bank.account_no,
-                BankTransactionDB.transaction_date <= eod_minus_2
-            ).order_by(desc(BankTransactionDB.transaction_date), desc(BankTransactionDB.id)).first()
+            clean_bank_acc = str(bank.account_no).strip()
+            
+            # --- 🎯 1. ดึงยอดล่าสุด (Current Balance) จาก Transaction ---
+            latest_tx = db.query(BankTransactionDB)\
+                .filter(BankTransactionDB.account_no == clean_bank_acc)\
+                .order_by(desc(BankTransactionDB.transaction_date), desc(BankTransactionDB.id))\
+                .first()
+            val_current = latest_tx.balance_after if latest_tx else 0.0
 
-            val_1 = bal_1.balance_after if bal_1 else 0.0 
-            val_2 = bal_2.balance_after if bal_2 else 0.0 
+            # --- 🎯 2. ดึงยอดอดีต T-1, T-2 จาก Transaction ---
+            eod_t1 = datetime.combine(day_minus_1, time.max)
+            eod_t2 = datetime.combine(day_minus_2, time.max)
+            
+            bal_t1_tx = db.query(BankTransactionDB)\
+                .filter(BankTransactionDB.account_no == clean_bank_acc, BankTransactionDB.transaction_date <= eod_t1)\
+                .order_by(desc(BankTransactionDB.transaction_date), desc(BankTransactionDB.id))\
+                .first()
+            
+            bal_t2_tx = db.query(BankTransactionDB)\
+                .filter(BankTransactionDB.account_no == clean_bank_acc, BankTransactionDB.transaction_date <= eod_t2)\
+                .order_by(desc(BankTransactionDB.transaction_date), desc(BankTransactionDB.id))\
+                .first()
+            
+            val_t1 = bal_t1_tx.balance_after if bal_t1_tx else 0.0
+            val_t2 = bal_t2_tx.balance_after if bal_t2_tx else 0.0
+
+            row = {
+                "Bank Account": f"{clean_bank_acc}",
+                col_t2: val_t2,
+                col_t1: val_t1,
+                col_today_bal: val_current # 👈 เปลี่ยนมาใช้ยอดจาก Transaction ล่าสุด
+            }
+
+            for k in [col_t2, col_t1, col_today_bal]:
+                group_totals[k] += row[k]
+                grand_totals[k] += row[k]
+
+            running_balance = val_current # ตั้งต้น Projected Balance จากยอดล่าสุดจริง
+            
+            # --- 🎯 3. คำนวณยอดจ่ายเงินรายวัน (Dues) ---
+            today_str = today.strftime('%Y-%m-%d')
+            dues_today_amt = sum(inv.amount for inv in pending_invoices if str(inv.ac_no).strip() == clean_bank_acc and str(inv.pay_date).strip() <= today_str)
+            
+            val_today_dues = -dues_today_amt if dues_today_amt > 0 else 0
+            row[col_dues[0]] = val_today_dues
+            group_totals[col_dues[0]] += val_today_dues
+            grand_totals[col_dues[0]] += val_today_dues
+            running_balance += val_today_dues 
+
+            for d, col_name in zip(dues_dates[1:], col_dues[1:]):
+                d_str = d.strftime('%Y-%m-%d')
+                day_amt = sum(inv.amount for inv in pending_invoices if str(inv.ac_no).strip() == clean_bank_acc and str(inv.pay_date).strip() == d_str)
+                val = -day_amt if day_amt > 0 else 0
+                row[col_name] = val
+                group_totals[col_name] += val
+                grand_totals[col_name] += val
+                running_balance += val 
+                    
+            row["Balance"] = running_balance
+            group_totals["Balance"] += running_balance
+            grand_totals["Balance"] += running_balance
+            data_list.append(row)
+
+        if current_group is not None: add_subtotal(current_group, group_totals)
+        
+        row_grand = {"Bank Account": "รวม ทั้งหมด"}
+        for k, v in grand_totals.items(): row_grand[k] = v
+        data_list.append(row_grand)
+
+        # 4. สร้างและตกแต่ง Excel (ส่วนนี้คงเดิมตามสไตล์ที่พี่ชอบ)
+        df = pd.DataFrame(data_list)
+        output = io.BytesIO()
+        with pd.ExcelWriter(output, engine='openpyxl') as writer:
+            df.to_excel(writer, index=False, sheet_name='Cashflow')
+            ws = writer.sheets['Cashflow']
+            
+            f_bold = Font(name='Tahoma', size=10, bold=True)
+            f_normal = Font(name='Tahoma', size=10)
+            fill_header = PatternFill(start_color="F2F2F2", end_color="F2F2F2", fill_type="solid")
+            fill_today_bal = PatternFill(start_color="FCE4D6", end_color="FCE4D6", fill_type="solid")
+            fill_sub = PatternFill(start_color="FFF2CC", end_color="FFF2CC", fill_type="solid")
+            fill_grand = PatternFill(start_color="F4B084", end_color="F4B084", fill_type="solid")
+            border = Border(left=Side(style='thin'), right=Side(style='thin'), top=Side(style='thin'), bottom=Side(style='thin'))
+            num_format = '#,##0;[Red]-#,##0;"-"'
+
+            for c_idx, cell in enumerate(ws[1]):
+                cell.value = str(cell.value).strip() 
+                cell.font, cell.border, cell.alignment = f_bold, border, Alignment(horizontal='center')
+                if c_idx == 3: cell.fill = fill_today_bal
+                else: cell.fill = fill_header
+
+            ws.column_dimensions['A'].width = 45
+            for i in range(2, len(df.columns) + 1):
+                ws.column_dimensions[get_column_letter(i)].width = 13
+
+            for r_idx, row_cells in enumerate(ws.iter_rows(min_row=2), start=2):
+                name = str(row_cells[0].value)
+                is_sub = name.startswith("รวม ") and "ทั้งหมด" not in name
+                is_grand = name == "รวม ทั้งหมด"
+
+                for c_idx, cell in enumerate(row_cells):
+                    cell.border = border
+                    cell.alignment = Alignment(horizontal='left' if c_idx == 0 else 'right')
+                    if c_idx > 0: cell.number_format = num_format
+
+                    if is_grand: cell.font, cell.fill = f_bold, fill_grand
+                    elif is_sub: cell.font, cell.fill = f_bold, fill_sub
+                    else:
+                        cell.font = f_normal
+                        if c_idx == 3: cell.fill = fill_today_bal
+
+        output.seek(0)
+        return StreamingResponse(output, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            headers={"Content-Disposition": f"attachment; filename=CashFlow_Report_{today}.xlsx"})
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        raise HTTPException(status_code=500, detail=str(e))
+    
+
+@app.get("/api/export-invoices")
+def export_main_transactions(month: str = Query(None), db: Session = Depends(get_db)):
+    
+    query = db.query(Invoice)
+    
+    if month:
+        target_year, target_month = month.split("-")
+        # 💡 ใช้ check_passed_date ในการ Filter ตามคำขอ
+        query = query.filter(
+            extract('year', cast(Invoice.check_passed_date, Date)) == int(target_year),
+            extract('month', cast(Invoice.check_passed_date, Date)) == int(target_month)
+        )
+    
+    # เรียงลำดับตามวันที่ผ่านเช็คล่าสุด
+    transactions = query.order_by(Invoice.check_passed_date.desc()).all()
+
+    export_columns = {
+        "actual_pay_date": "วันที่จ่าย",
+        "pay_date": "วันที่สั่งจ่าย",
+        "ac_no": "เลขที่บัญชี",
+        "print_no" : "เลขที่พิมพ์",
+        "pv_no": "เลขที่ PV",
+        "details": "รายละเอียด",
+        "receiver": "ผู้รับเงิน",
+        "amount": "จำนวนเงิน",
+        "check_passed_date": "วันที่ผ่านเช็ค",
+        "is_processed": "สถานะการจัดการ"
+    }
+    
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Invoices Report"
+
+    # 💡 2. ตั้งค่าหัวตาราง (สีเขียวแก่ตามสั่ง)
+    dark_green_fill = PatternFill(start_color="064E3B", end_color="064E3B", fill_type="solid")
+    white_font = Font(color="FFFFFF", bold=True)
+
+    for col_num, (field, display_name) in enumerate(export_columns.items(), 1):
+        cell = ws.cell(row=1, column=col_num, value=display_name)
+        cell.fill = dark_green_fill
+        cell.font = white_font
+        cell.alignment = Alignment(horizontal="center")
+        ws.column_dimensions[cell.column_letter].width = 20
+
+    # 💡 3. วนลูปใส่ข้อมูลและแปลงค่า (Date Format & Tick Mark)
+    for row_num, tx in enumerate(transactions, 2):
+        for col_num, (field, _) in enumerate(export_columns.items(), 1):
+            value = getattr(tx, field)
+            
+            # 🎯 1. จัดการคอลัมน์วันที่ (เพิ่ม actual_pay_date เข้าไปใน List)
+            # เช็ค field ที่ต้องการแปลงวันที่ทั้งหมด
+            date_fields = ["actual_pay_date", "pay_date", "check_passed_date"]
+            if field in date_fields and value:
+                try:
+                    # พยายามแปลงจาก String yyyy-mm-dd
+                    date_obj = datetime.strptime(str(value).split(' ')[0], "%Y-%m-%d")
+                    value = date_obj.strftime("%d/%m/%Y")
+                except Exception:
+                    value = str(value)
+
+            elif field == "print_no":
+                # แปลงเป็น string เพื่อเช็คค่า " -2 " หรือ " -2.0 " หรือ "None"
+                str_val = str(value).strip()
+                
+                if not value or str_val == "-2" or str_val == "-2.0" or str_val == "None":
+                    value = ""
+                else:
+                    # ถ้าไม่ใช่ -2 ให้ลองแปลงเป็นตัวเลขเพื่อความสวยงามใน Excel
+                    try:
+                        # ถ้าเป็นตัวเลขที่น้อยกว่า 0 ก็ให้เป็นค่าว่างด้วย
+                        if float(str_val) < 0:
+                            value = ""
+                    except ValueError:
+                        pass
+
+            # 🎯 3. แปลง Boolean เป็นติ๊กถูก
+            elif field == "is_processed" or isinstance(value, bool):
+                value = "✔" if value else "" 
+            
+            # ใส่ค่าลง Cell
+            cell = ws.cell(row=row_num, column=col_num, value=value)
+
+            # 🎯 4. จัดการจำนวนเงิน
+            if field == "amount" and value:
+                try:
+                    cell.value = float(value)
+                    cell.number_format = '#,##0.00'
+                except:
+                    pass
+            
+            # จัดกึ่งกลางสำหรับติ๊กถูก
+            if value == "✔":
+                cell.alignment = Alignment(horizontal="center")
+                cell.font = Font(color="10B981", bold=True)
+
+    # 💡 4. ส่งไฟล์กลับ
+    stream = BytesIO()
+    wb.save(stream)
+    stream.seek(0)
+    
+    filename = f"Invoices_Full_Export_{month}.xlsx" if month else "Invoices_Full_Export_All.xlsx"
+    return Response(
+        content=stream.read(),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f"attachment; filename={filename}"}
+    )
+
+
+
+
+
+# 🟢 1. [GET] ดึงข้อมูลบัญชีทั้งหมด + ยอดเงินย้อนหลัง
+# ==========================================
+@app.get("/api/banks")
+def get_banks(db: Session = Depends(get_db)):
+    print("\n🚀 [GET] หน้าบ้านกำลังขอข้อมูลบัญชีทั้งหมด...")
+    try:
+        banks = db.query(BankAccountDB).all()
+        
+        today = datetime.now().date()
+        yesterday = today - timedelta(days=1)
+        two_days_ago = today - timedelta(days=2)
+
+        result = []
+        for bank in banks:
+            # ยอดปัจจุบัน (ล่าสุด)
+            latest_tx = db.query(BankTransactionDB)\
+                .filter(BankTransactionDB.account_no == bank.account_no)\
+                .order_by(desc(BankTransactionDB.transaction_date), desc(BankTransactionDB.id))\
+                .first()
+            current_balance = latest_tx.balance_after if latest_tx else 0.0
+
+            # ยอด 1 วันก่อน
+            tx_1day = db.query(BankTransactionDB)\
+                .filter(BankTransactionDB.account_no == bank.account_no, 
+                        cast(BankTransactionDB.transaction_date, Date) <= yesterday)\
+                .order_by(desc(BankTransactionDB.transaction_date), desc(BankTransactionDB.id))\
+                .first()
+            bal_1day = tx_1day.balance_after if tx_1day else 0.0
+
+            # ยอด 2 วันก่อน
+            tx_2days = db.query(BankTransactionDB)\
+                .filter(BankTransactionDB.account_no == bank.account_no, 
+                        cast(BankTransactionDB.transaction_date, Date) <= two_days_ago)\
+                .order_by(desc(BankTransactionDB.transaction_date), desc(BankTransactionDB.id))\
+                .first()
+            bal_2days = tx_2days.balance_after if tx_2days else 0.0
 
             result.append({
                 "id": bank.id,
                 "account_no": bank.account_no,
                 "account_name": bank.account_name,
                 "company_group": bank.company_group,
-                "current_balance": bank.current_balance,
-                "balance1DayAgo": val_1,
-                "balance2DaysAgo": val_2
+                "is_active": bank.is_active,
+                "current_balance": current_balance,
+                "balance1DayAgo": bal_1day,
+                "balance2DaysAgo": bal_2days,
             })
             
-        print("✅ [4] จัดเตรียมข้อมูลเสร็จสมบูรณ์! กำลังส่งไปให้หน้าบ้าน...")
+        print(f"✅ ส่งข้อมูลให้หน้าบ้านแล้ว {len(result)} บัญชี")
         return result
+    except Exception as e:
+        print(f"❌ Error ใน GET /api/banks: {str(e)}")
+        return []
+
+
+# ==========================================
+# 🟡 2. [PUT/PATCH] อัปเดตบัญชี (รวมร่าง แก้สถานะ + แก้ยอดเงิน)
+# ==========================================
+@app.put("/api/banks/{bank_id}")
+@app.patch("/api/banks/{bank_id}")
+def update_bank(bank_id: str, payload: BankUpdatePayload, db: Session = Depends(get_db)):
+    print(f"\n🔥 [UPDATE HIT] กำลังแก้ไข ID/Account: {bank_id} | ข้อมูลที่ส่งมา: {payload}")
+    try:
+        # ค้นหาบัญชี (รองรับทั้งส่ง id มา หรือส่งเลขบัญชีมา)
+        bank = db.query(BankAccountDB).filter(
+            (BankAccountDB.account_no == bank_id) | (cast(BankAccountDB.id, String) == str(bank_id))
+        ).first()
+        
+        if not bank:
+            raise HTTPException(status_code=404, detail="ไม่พบบัญชีนี้ในระบบ")
+
+        # อัปเดตสถานะ (สวิตช์เปิด/ปิด)
+        if payload.is_active is not None:
+            bank.is_active = payload.is_active
+            print(f"✅ แก้สถานะเป็น: {bank.is_active}")
+            
+        # อัปเดตกลุ่มบริษัท
+        if payload.company_group is not None:
+            bank.company_group = payload.company_group
+            print(f"✅ แก้กลุ่มบริษัทเป็น: {bank.company_group}")
+            
+        # 🎯 อัปเดตยอดเงินประจำวัน (จดลง Transaction)
+        if payload.current_balance is not None:
+            new_tx = BankTransactionDB(
+                account_no=bank.account_no,
+                amount_in=0.0,
+                amount_out=0.0,
+                balance_after=payload.current_balance, 
+                reference_id="MANUAL-UPDATE",
+                note="นักบัญชีปรับปรุงยอดประจำวัน"
+            )
+            db.add(new_tx)
+            print(f"✅ บันทึกยอดเงินใหม่: {payload.current_balance} เข้าตาราง Transaction แล้ว")
+
+        db.commit()
+        return {"status": "success", "message": "อัปเดตข้อมูลสำเร็จ!"}
 
     except Exception as e:
-        print("❌================ ERROR ระเบิดตู้ม ================❌")
-        print(f"สาเหตุ: {str(e)}")
-        traceback.print_exc() 
-        print("❌==================================================❌")
-        return []
+        db.rollback()
+        print(f"❌ [UPDATE ERROR]: {str(e)}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+# ==========================================
+# 🔵 3. [POST] สร้างบัญชีใหม่
+# ==========================================
+@app.post("/api/banks")
+def create_bank(payload: dict, db: Session = Depends(get_db)):
+    print(f"\n➕ [POST] กำลังสร้างบัญชีใหม่: {payload}")
+    
+    existing_bank = db.query(BankAccountDB).filter(BankAccountDB.account_no == payload.get("account_no")).first()
+    if existing_bank:
+        print("❌ สร้างไม่ได้: เลขบัญชีซ้ำ!")
+        raise HTTPException(status_code=400, detail="เลขบัญชีนี้มีอยู่ในระบบแล้ว!")
+
+    new_bank = BankAccountDB(
+        account_no=payload.get("account_no"),
+        account_name=payload.get("account_name"),
+        company_group=payload.get("company_group", "ไม่ระบุกลุ่ม"),
+        is_active=True 
+    )
+    
+    try:
+        db.add(new_bank)
+        db.flush() # ขอ ID จาก DB ก่อนเอาไปใช้ต่อ
+        
+        # 🎯 สร้างยอดตั้งต้น 0 บาท ลงใน Transaction ทันทีที่เปิดบัญชี
+        initial_tx = BankTransactionDB(
+            account_no=new_bank.account_no,
+            balance_after=0.0,
+            reference_id="OPEN-ACCOUNT",
+            note="เปิดบัญชีใหม่"
+        )
+        db.add(initial_tx)
+        
+        db.commit()
+        db.refresh(new_bank)
+        print(f"✅ สร้างบัญชีสำเร็จ! ID ใหม่คือ: {new_bank.id}")
+        return new_bank
+    except Exception as e:
+        db.rollback()
+        print(f"❌ Database Error: {str(e)}")
+        raise HTTPException(status_code=500, detail="เกิดข้อผิดพลาดในการบันทึกข้อมูล")
+
+
+# ==========================================
+# 🔴 4. [DELETE] ลบบัญชี
+# ==========================================
+@app.delete("/api/banks/{bank_id}")
+def delete_bank(bank_id: int, db: Session = Depends(get_db)):
+    print(f"\n🗑️ [DELETE HIT] กำลังพยายามลบบัญชี ID: {bank_id}")
+    try:
+        bank = db.query(BankAccountDB).filter(BankAccountDB.id == bank_id).first()
+        if not bank:
+            raise HTTPException(status_code=404, detail="ไม่พบบัญชีนี้ในระบบ")
+        
+        db.delete(bank)
+        db.commit()
+        print("✅ ลบบัญชีสำเร็จ!")
+        return {"status": "success", "message": "ลบข้อมูลบัญชีเรียบร้อยแล้ว"}
+        
+    except IntegrityError as e:
+        db.rollback()
+        print("❌ ลบไม่ได้: ติด Foreign Key")
+        raise HTTPException(
+            status_code=400, 
+            detail="ไม่สามารถลบได้! มีประวัติรายการผูกอยู่ แนะนำให้ปิดใช้งาน (สวิตช์สีแดง) แทนครับ"
+        )
+    except Exception as e:
+        db.rollback()
+        print(f"❌ [DELETE ERROR]: {str(e)}")
+        raise HTTPException(status_code=500, detail=str(e))
 
 if __name__ == "__main__":
     import uvicorn
