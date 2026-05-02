@@ -18,6 +18,7 @@ interface BankAccount {
   balance1DayAgo: number;
   balance2DaysAgo: number;
   is_active?: boolean;  
+  sort_order?: number;
 }
 
 interface Invoice {
@@ -39,6 +40,22 @@ const groupColors = [
     '#4682B4',   // น้ำเงิน Navy
     '#006400',  // เขียวเข้ม Dark Green
   ];
+
+  const COMPANY_GROUPS = [
+    { value: "ไทยยนต์", label: "ไทยยนต์" },
+    { value: "ไทยยนต์ทรัค", label: "ไทยยนต์ทรัค" },
+    { value: "T.T.COM", label: "T.T.COM" },
+    { value: "ไทยยนต์ ออโต้โมทีฟ", label: "ไทยยนต์ ออโต้โมทีฟ" },
+    { value: "มิตซู", label: "มิตซู" },
+    { value: "บ.ทีเพ้นท์", label: "บ.ทีเพ้นท์" },
+    { value: "ทีทีแอ็ต", label: "ทีทีแอ็ต" },
+    { value: "ที.ปิโตรเลียม", label: "ที.ปิโตรเลียม" },
+    { value: "ยอดทะลุเป้าคอฟฟี่", label: "ยอดทะลุเป้าคอฟฟี่" },
+    { value: "ขอนแก่น", label: "ขอนแก่น" },
+    { value: "ในเครือ", label: "ในเครือ" },
+  ];
+
+
 export default function CashFlowDashboard() {
   const [banks, setBanks] = useState<BankAccount[]>([]);
   const [invoices, setInvoices] = useState<Invoice[]>([]);
@@ -109,15 +126,33 @@ export default function CashFlowDashboard() {
     );
 
     // 🎯 2. เอาเฉพาะตัวที่กรองแล้วมาเรียงลำดับ (เปลี่ยนจาก banks เป็น activeBanksOnly)
-    const sorted = [...activeBanksOnly].sort((a, b) => {
-      const groupA = a.company_group || "";
-      const groupB = b.company_group || "";
+  const sorted = [...activeBanksOnly].sort((a, b) => {
+  console.log(`บัญชี: ${a.account_no}, ลำดับ: ${a.sort_order}`);
+  const groupA = a.company_group || "";
+  const groupB = b.company_group || "";
 
-      if (groupA === "ไทยยนต์" && groupB !== "ไทยยนต์") return -1;
-      if (groupA !== "ไทยยนต์" && groupB === "ไทยยนต์") return 1;
+  // 1. หาตำแหน่ง (Index) ของกลุ่มจากรายการ COMPANY_GROUPS
+  // ถ้าหาไม่เจอ (กลุ่มใหม่ๆ) ให้ค่าเป็น 999 (ไปอยู่ล่างสุด)
+  const indexA = COMPANY_GROUPS.findIndex(g => g.value === groupA);
+  const indexB = COMPANY_GROUPS.findIndex(g => g.value === groupB);
+  
+  const priorityA = indexA === -1 ? 999 : indexA;
+  const priorityB = indexB === -1 ? 999 : indexB;
+  const orderA = a.sort_order ?? 999;
+  const orderB = b.sort_order ?? 999;    
 
-      return (Number(a.id) || 0) - (Number(b.id) || 0);
-    });
+  // 🎯 เงื่อนไขที่ 1: เรียงตามตำแหน่งใน COMPANY_GROUPS (พี่ทำถูกแล้ว)
+  if (priorityA !== priorityB) {
+    return priorityA - priorityB;
+  }
+
+  // 🎯 2. แทรกตรงนี้ครับ: "ถ้าอยู่กลุ่มเดียวกัน ให้ดูที่เลขลำดับ (sort_order)"
+  if (orderA !== orderB) {
+    return orderA - orderB;
+  }
+  // 🎯 เงื่อนไขที่ 2: ถ้าอยู่กลุ่มเดียวกัน ให้เรียงตามเลขบัญชี
+  return a.account_no.localeCompare(b.account_no);
+});
 
     // 💡 1. ดึงวันที่แรกสุดของตารางออกมา (เพื่อเอาไว้เป็นจุดตัดอดีตทั้งหมด)
     const firstDateStr = dates[0]; 

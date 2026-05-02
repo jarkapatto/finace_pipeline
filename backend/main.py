@@ -77,11 +77,13 @@ class BankAccountDB(Base):
     company_group = Column(String, nullable=True) 
     current_balance = Column(Float, default=0.0) 
     is_active = Column(Boolean, default=True)
+    sort_order = Column(Integer, default=999)
 
 class BankUpdatePayload(BaseModel):
     is_active: Optional[bool] = None
     company_group: Optional[str] = None
     current_balance: Optional[float] = None
+    sort_order: Optional[int] = 999
 
 class BankTransactionDB(Base):
     __tablename__ = "bank_transactions"
@@ -537,9 +539,26 @@ def export_cashflow_table(db: Session = Depends(get_db)):
         # 🎯 ดึงบิลที่รอชำระ
         pending_invoices = db.query(Invoice).filter(Invoice.is_processed == False).all()
         
-        # 🎯 ดึงเฉพาะบัญชีที่เปิดใช้งานอยู่
+        # --- 🎯 2. ส่วนการจัดการลำดับ (Custom Sorting) ---
+        company_order = [
+            'ไทยยนต์', 'ไทยยนต์ทรัค', 'T.T.COM', 'ไทยยนต์ ออโต้โมทีฟ',
+            'มิตซู', 'บ.ทีเพ้นท์', 'ทีทีแอ็ต', 'ที.ปิโตรเลียม',
+            'ยอดทะลุเป้าคอฟฟี่', 'ขอนแก่น', 'ในเครือ'
+        ]
+        group_priority = {name: i for i, name in enumerate(company_order)}
+
+        # ดึงเฉพาะบัญชีที่เปิดใช้งานอยู่
         banks = db.query(BankAccountDB).filter(BankAccountDB.is_active == True).all() 
-        banks.sort(key=lambda x: (x.company_group or "อื่นๆ", x.id))
+
+        # ลอจิกการ Sort: เรียงกลุ่มตามลิสต์ -> เรียงตาม sort_order -> เรียงตามเลขบัญชี
+        def sort_logic(bank):
+            grp = bank.company_group or "อื่นๆ"
+            group_rank = group_priority.get(grp, 999)
+            order_rank = bank.sort_order if bank.sort_order is not None else 999
+            return (group_rank, order_rank, str(bank.account_no))
+
+        banks.sort(key=sort_logic)
+        # ----------------------------------------------
 
         data_list = []
         current_group = None
@@ -560,14 +579,13 @@ def export_cashflow_table(db: Session = Depends(get_db)):
 
             clean_bank_acc = str(bank.account_no).strip()
             
-            # --- 🎯 1. ดึงยอดล่าสุด (Current Balance) จาก Transaction ---
+            # --- 🎯 3. ดึงข้อมูลยอดเงินคงเหลือ ---
             latest_tx = db.query(BankTransactionDB)\
                 .filter(BankTransactionDB.account_no == clean_bank_acc)\
                 .order_by(desc(BankTransactionDB.transaction_date), desc(BankTransactionDB.id))\
                 .first()
             val_current = latest_tx.balance_after if latest_tx else 0.0
 
-            # --- 🎯 2. ดึงยอดอดีต T-1, T-2 จาก Transaction ---
             eod_t1 = datetime.combine(day_minus_1, time.max)
             eod_t2 = datetime.combine(day_minus_2, time.max)
             
@@ -588,16 +606,16 @@ def export_cashflow_table(db: Session = Depends(get_db)):
                 "Bank Account": f"{clean_bank_acc}",
                 col_t2: val_t2,
                 col_t1: val_t1,
-                col_today_bal: val_current # 👈 เปลี่ยนมาใช้ยอดจาก Transaction ล่าสุด
+                col_today_bal: val_current 
             }
 
             for k in [col_t2, col_t1, col_today_bal]:
                 group_totals[k] += row[k]
                 grand_totals[k] += row[k]
 
-            running_balance = val_current # ตั้งต้น Projected Balance จากยอดล่าสุดจริง
+            running_balance = val_current 
             
-            # --- 🎯 3. คำนวณยอดจ่ายเงินรายวัน (Dues) ---
+            # --- 🎯 4. คำนวณยอดจ่ายเงินรายวัน (Dues) ---
             today_str = today.strftime('%Y-%m-%d')
             dues_today_amt = sum(inv.amount for inv in pending_invoices if str(inv.ac_no).strip() == clean_bank_acc and str(inv.pay_date).strip() <= today_str)
             
@@ -627,7 +645,7 @@ def export_cashflow_table(db: Session = Depends(get_db)):
         for k, v in grand_totals.items(): row_grand[k] = v
         data_list.append(row_grand)
 
-        # 4. สร้างและตกแต่ง Excel (ส่วนนี้คงเดิมตามสไตล์ที่พี่ชอบ)
+        # 5. สร้างและตกแต่ง Excel
         df = pd.DataFrame(data_list)
         output = io.BytesIO()
         with pd.ExcelWriter(output, engine='openpyxl') as writer:
@@ -835,6 +853,7 @@ def get_banks(db: Session = Depends(get_db)):
                 "current_balance": current_balance,
                 "balance1DayAgo": bal_1day,
                 "balance2DaysAgo": bal_2days,
+                "sort_order": bank.sort_order
             })
             
         print(f"✅ ส่งข้อมูลให้หน้าบ้านแล้ว {len(result)} บัญชี")
