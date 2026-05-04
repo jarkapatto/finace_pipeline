@@ -3,217 +3,196 @@ import { useState, useEffect } from 'react';
 import { SearchableAccountSelect } from '../../components/SearchableAccountSelect';
 import { useAppTheme } from '../context/ThemeContext'; 
 
+interface InvoiceRow extends Record<string, any> {
+    tempId: string;
+}
+
 export default function ManualEntryPage() {
-    const [formData, setFormData] = useState({
-        pv_no: '',
-        ac_no: '',
-        pay_date: '',
-        actual_pay_date: '',
-        receiver: '',
-        amount: '',
-        details: '',
-        check_passed_date: '',
-        print_no: '',
-        is_processed: 'false'
-    });
-    const [submitStatus, setSubmitStatus] = useState<'idle' | 'submitting' | 'success' | 'error'>('idle');
     const { T, isDarkMode } = useAppTheme();
-    const handleChange = (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) => {
-        setFormData({ ...formData, [e.target.name]: e.target.value });
-    };
-
-    const handleSubmit = async (e: React.FormEvent) => {
-        e.preventDefault();
-        setSubmitStatus('submitting');
-        try {
-            const res = await fetch('http://127.0.0.1:8000/api/invoices', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    ...formData,
-                    amount: parseFloat(formData.amount) || 0,
-                    is_processed: formData.is_processed === 'true'
-                })
-            });
-
-            if (res.ok) {
-                setSubmitStatus('success');
-                setFormData({ pv_no: '', ac_no: '', pay_date: '', actual_pay_date: '', receiver: '', amount: '', details: '', check_passed_date: '', print_no: '', is_processed: 'false' });
-                setTimeout(() => setSubmitStatus('idle'), 3000);
-            } else throw new Error('บันทึกไม่สำเร็จ');
-        } catch (error) {
-            setSubmitStatus('error');
-        }
-    };
-    // 💡 1. เพิ่ม State เก็บรายชื่อบัญชี
     const [banks, setBanks] = useState<any[]>([]);
+    const [formData, setFormData] = useState({
+        pv_no: '', ac_no: '', pay_date: '', actual_pay_date: '',
+        receiver: '', amount: '', details: '', check_passed_date: '',
+        print_no: '', is_processed: 'false'
+    });
+    const [queue, setQueue] = useState<InvoiceRow[]>([]);
+    const [submitStatus, setSubmitStatus] = useState<'idle' | 'submitting' | 'success' | 'error'>('idle');
 
-    // 💡 2. ดึงข้อมูลตอนเปิดหน้าเว็บ
     useEffect(() => {
         const fetchBanks = async () => {
             try {
                 const res = await fetch('http://127.0.0.1:8000/api/banks');
                 const data = await res.json();
                 setBanks(data);
-
-                // ตั้งค่าเริ่มต้นให้ฟอร์ม (ถ้ามีบัญชีให้เลือก)
                 if (data.length > 0 && !formData.ac_no) {
                     setFormData(prev => ({ ...prev, ac_no: data[0].account_no }));
                 }
-            } catch (err) {
-                console.error(err);
-            }
+            } catch (err) { console.error(err); }
         };
         fetchBanks();
     }, []);
-    
-    
-    // 💡 โคลนสไตล์มาจากหน้า Verify Statement 100%
-    // 💡 1. inputStyle: ลบสี border และ text ของเดิมออก (เพราะเราใช้ style={{...}} คุมแทนแล้ว)
-    // ส่วน focus:border และ focus:ring สีม่วง เก็บไว้ได้เลยครับ สวยดีและเข้ากับทุกโหมด!
-    const inputStyle = "w-full border rounded-[12px] px-4 py-3 placeholder-gray-500 focus:outline-none focus:border-[#8b5cf6] focus:ring-1 focus:ring-[#8b5cf6] transition-colors";
-    
-    // 💡 2. labelStyle: ลบ text-[#64748b] ออก
-    const labelStyle = "block text-[12px] font-bold mb-1.5 uppercase tracking-wide";
+
+    const handleChange = (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) => {
+        setFormData({ ...formData, [e.target.name]: e.target.value });
+    };
+
+    const addToQueue = () => {
+        if (!formData.pv_no || !formData.amount) {
+            alert("กรุณากรอกเลข PV และจำนวนเงิน");
+            return;
+        }
+        const newRow: InvoiceRow = { 
+            ...formData, tempId: crypto.randomUUID(),
+            amount: parseFloat(formData.amount) || 0 
+        };
+        setQueue([...queue, newRow]);
+        setFormData(prev => ({ ...prev, pv_no: '', amount: '' }));
+    };
+
+    const handleBulkSubmit = async () => {
+        if (queue.length === 0) return;
+        setSubmitStatus('submitting');
+        try {
+            await Promise.all(queue.map(row => 
+                fetch('http://127.0.0.1:8000/api/invoices', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ ...row, is_processed: row.is_processed === 'true' })
+                })
+            ));
+            setSubmitStatus('success');
+            setQueue([]);
+            setTimeout(() => setSubmitStatus('idle'), 3000);
+        } catch (error) {
+            setSubmitStatus('error');
+            setTimeout(() => setSubmitStatus('idle'), 3000);
+        }
+    };
+
+    const inputStyle = "w-full border rounded-[10px] px-3 py-2 text-sm placeholder-gray-500 focus:outline-none focus:border-[#8b5cf6] focus:ring-1 focus:ring-[#8b5cf6] transition-all";
+    const labelStyle = "block text-[11px] font-bold mb-1 uppercase tracking-wider opacity-80";
 
     return (
-        // 💡 1. พื้นหลังหน้าเว็บหลัก ใช้ T.bg
-        <div 
-            className="w-full flex flex-col min-h-[80vh] p-10 transition-colors duration-300"
-            style={{ backgroundColor: T.bg }}
-        >
-            {/* Header จัดชิดซ้ายให้เหมือนหน้าหลัก */}
-            <div className="w-full mb-8">
-                <h1 className="text-3xl font-bold mb-2 tracking-wide" style={{ color: T.text }}>
-                    ✍️ Manual Data Entry
-                </h1>
-                <p style={{ color: T.muted }}>
-                    เพิ่มข้อมูลรายการ
-                </p>
-            </div>
-
-            {/* ส่วนกล่องฟอร์ม */}
-            <div className="w-full max-w-4xl mx-auto flex-grow flex flex-col justify-start">
-
-                {/* 💡 2. พื้นหลังการ์ดฟอร์มและเส้นขอบ ใช้ T.surface และ T.border */}
-                <div 
-                    className="border rounded-[24px] p-8 md:p-10 w-full shadow-[0_24px_60px_rgba(0,0,0,0.15)] relative overflow-hidden transition-colors duration-300"
-                    style={{ backgroundColor: T.surface, borderColor: T.border }}
-                >
-                    {/* Background Glow (คงสีม่วงไว้เป็น Accent ได้สวยดีครับ) */}
-                    <div className="absolute -top-24 -right-24 w-[300px] h-[300px] bg-[radial-gradient(circle,_rgba(139,92,246,0.15)_0%,_transparent_70%)] pointer-events-none" />
-
-                    {/* หัวการ์ดที่มีไอคอนสีม่วง */}
-                    <div className="flex items-center gap-4 mb-8">
-                        {/* ไอคอนผมปล่อยสีม่วงไว้นะครับ เพราะมันเข้ากับธีม Accent */}
-                        <div className="w-11 h-11 rounded-[12px] shrink-0 bg-gradient-to-br from-[#8b5cf6] to-[#a855f7] shadow-[0_0_20px_rgba(139,92,246,0.4)] flex items-center justify-center">
-                            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="white" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                                <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path>
-                                <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path>
-                            </svg>
-                        </div>
-                        <div>
-                            <h2 className="font-bold text-[18px] leading-tight" style={{ color: T.text }}>Database Entry Form</h2>
-                            <p className="text-[12px] mt-0.5" style={{ color: T.muted }}>กรอกข้อมูลให้ครบถ้วนเพื่อบันทึกลง PostgreSQL</p>
-                        </div>
-                    </div>
-
-                    <form onSubmit={handleSubmit}>
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-5">
-                            {/* 🚨 สำคัญ: 
-                              ในโค้ดของพี่ชายมีการเรียกใช้ className={labelStyle} และ className={inputStyle} 
-                              อย่าลืมไปแก้ตัวแปร 2 ตัวนั้นด้านบนฟังก์ชันให้รองรับธีมด้วยนะครับ! 
-                              (ผมมีตัวอย่างโค้ดให้ดูด้านล่าง)
-                            */}
+        <div className="w-full min-h-screen p-4 md:p-8 transition-colors duration-300" style={{ backgroundColor: T.bg }}>
+            <div className="max-w-[1440px] mx-auto flex flex-col lg:flex-row gap-6 items-stretch">
+                
+                {/* ─── ฝั่งซ้าย: ฟอร์มกรอกข้อมูล (Equal Height Column) ─── */}
+                <div className="lg:w-5/12 flex flex-col">
+                    <div className="flex-grow border rounded-[24px] p-6 shadow-xl flex flex-col" style={{ backgroundColor: T.surface, borderColor: T.border }}>
+                        <div className="flex items-center gap-3 mb-6">
+                            <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-[#8b5cf6] to-[#d946ef] flex items-center justify-center text-white shadow-lg">
+                                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"></path><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"></path></svg>
+                            </div>
                             <div>
-                                <label className={labelStyle} style={{ color: T.muted }}>เลขที่ PV </label>
+                                <h2 className="font-bold text-lg leading-tight" style={{ color: T.text }}>Entry Draft</h2>
+                                <p className="text-[11px]" style={{ color: T.muted }}>กรอกข้อมูลเพื่อเตรียมความพร้อม</p>
+                            </div>
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-4">
+                            <div className="col-span-2">
+                                <label className={labelStyle} style={{ color: T.text }}>เลขที่ PV</label>
                                 <input type="text" name="pv_no" value={formData.pv_no} onChange={handleChange} className={inputStyle} style={{ backgroundColor: T.bg, color: T.text, borderColor: T.border }} />
                             </div>
-
-                            <div>
-                                <label className={labelStyle} style={{ color: T.muted }}>เลขที่บัญชี (ac_no)</label>
-                                <SearchableAccountSelect
-                                    options={banks} 
-                                    selectedValue={banks.find(b => b.account_no === formData.ac_no)?.id || null} 
-                                    onChange={(id) => {
-                                        const selectedBank = banks.find(b => b.id === id);
-                                        if (selectedBank) {
-                                            setFormData({ ...formData, ac_no: selectedBank.account_no });
-                                        }
-                                    }}
-                                    // โยนสไตล์ให้ SearchableAccountSelect เพื่อให้สีตรงกัน
-                                    className={inputStyle}
-                                />
+                            <div className="col-span-2">
+                                <label className={labelStyle} style={{ color: T.text }}>เลขที่บัญชี</label>
+                                <SearchableAccountSelect options={banks} selectedValue={banks.find(b => b.account_no === formData.ac_no)?.id || null} onChange={(id) => { const b = banks.find(x => x.id === id); if (b) setFormData({ ...formData, ac_no: b.account_no }); }} className={inputStyle} />
                             </div>
-
                             <div>
-                                <label className={labelStyle} style={{ color: T.muted }}>วันที่จ่าย (pay_date)</label>
-                                <input type="date" name="pay_date" value={formData.pay_date} onChange={handleChange} className={inputStyle} style={{ backgroundColor: T.bg, color: T.text, borderColor: T.border,colorScheme: isDarkMode ? 'dark' : 'light' }} />
+                                <label className={labelStyle} style={{ color: T.text }}>วันที่จ่าย</label>
+                                <input type="date" name="pay_date" value={formData.pay_date} onChange={handleChange} className={inputStyle} style={{ backgroundColor: T.bg, color: T.text, borderColor: T.border, colorScheme: isDarkMode ? 'dark' : 'light' }} />
                             </div>
-
                             <div>
-                                <label className={labelStyle} style={{ color: T.muted }}>วันที่จ่ายจริง (actual_pay_date)</label>
-                                <input type="date" name="actual_pay_date" value={formData.actual_pay_date} onChange={handleChange} className={inputStyle} style={{ backgroundColor: T.bg, color: T.text, borderColor: T.border,colorScheme: isDarkMode ? 'dark' : 'light'}} />
+                                <label className={labelStyle} style={{ color: T.text }}>วันที่จ่ายจริง</label>
+                                <input type="date" name="actual_pay_date" value={formData.actual_pay_date} onChange={handleChange} className={inputStyle} style={{ backgroundColor: T.bg, color: T.text, borderColor: T.border, colorScheme: isDarkMode ? 'dark' : 'light'}} />
                             </div>
-
-                            <div>
-                                <label className={labelStyle} style={{ color: T.muted }}>ผู้รับเช็ค</label>
+                            <div className="col-span-2">
+                                <label className={labelStyle} style={{ color: T.text }}>ผู้รับเช็ค</label>
                                 <input type="text" name="receiver" value={formData.receiver} onChange={handleChange} className={inputStyle} style={{ backgroundColor: T.bg, color: T.text, borderColor: T.border }} />
                             </div>
-
                             <div>
-                                <label className={labelStyle} style={{ color: T.muted }}>จำนวนเงิน</label>
-                                <div className="relative">
-                                    <span className="absolute left-4 top-3 font-medium" style={{ color: T.muted }}>฿</span>
-                                    <input type="number" name="amount" step="0.01" value={formData.amount} onChange={handleChange}
-                                        className={`${inputStyle} pl-10`} style={{ backgroundColor: T.bg, color: T.text, borderColor: T.border }} />
-                                </div>
+                                <label className={labelStyle} style={{ color: T.text }}>จำนวนเงิน</label>
+                                <input type="number" name="amount" value={formData.amount} onChange={handleChange} className={inputStyle} style={{ backgroundColor: T.bg, color: T.text, borderColor: T.border }} />
                             </div>
-
                             <div>
-                                <label className={labelStyle} style={{ color: T.muted }}>เช็คผ่าน</label>
+                                <label className={labelStyle} style={{ color: T.text }}>สถานะ</label>
                                 <select name="is_processed" value={formData.is_processed} onChange={handleChange} className={inputStyle} style={{ backgroundColor: T.bg, color: T.text, borderColor: T.border }}>
                                     <option value="false">⏳ ยังไม่ผ่าน</option>
                                     <option value="true">✅ ผ่านแล้ว</option>
                                 </select>
                             </div>
-
-                            <div className="grid grid-cols-2 gap-4">
-                                <div>
-                                    <label className={labelStyle} style={{ color: T.muted }}>วันที่เช็คผ่าน <span className="lowercase font-normal opacity-70">(opt)</span></label>
-                                    <input type="date" name="check_passed_date" value={formData.check_passed_date} onChange={handleChange} className={inputStyle} style={{ backgroundColor: T.bg, color: T.text, borderColor: T.border ,colorScheme: isDarkMode ? 'dark' : 'light'}} />
-                                </div>
-                                <div>
-                                    <label className={labelStyle} style={{ color: T.muted }}>เลขที่พิมพ์ <span className="lowercase font-normal opacity-70">(opt)</span></label>
-                                    <input type="text" name="print_no" value={formData.print_no} onChange={handleChange} className={inputStyle} style={{ backgroundColor: T.bg, color: T.text, borderColor: T.border }} />
-                                </div>
+                            <div>
+                                <label className={labelStyle} style={{ color: T.text }}>วันที่เช็คผ่าน</label>
+                                <input type="date" name="check_passed_date" value={formData.check_passed_date} onChange={handleChange} className={inputStyle} style={{ backgroundColor: T.bg, color: T.text, borderColor: T.border, colorScheme: isDarkMode ? 'dark' : 'light'}} />
                             </div>
-
-                            <div className="md:col-span-2">
-                                <label className={labelStyle} style={{ color: T.muted }}>รายละเอียด</label>
-                                <textarea name="details" rows={2} value={formData.details} onChange={handleChange} placeholder="ระบุรายละเอียด..."
-                                    className={`${inputStyle} resize-none`} style={{ backgroundColor: T.bg, color: T.text, borderColor: T.border }}></textarea>
+                            <div>
+                                <label className={labelStyle} style={{ color: T.text }}>เลขที่พิมพ์</label>
+                                <input type="text" name="print_no" value={formData.print_no} onChange={handleChange} className={inputStyle} style={{ backgroundColor: T.bg, color: T.text, borderColor: T.border }} />
+                            </div>
+                            <div className="col-span-2">
+                                <label className={labelStyle} style={{ color: T.text }}>รายละเอียด</label>
+                                <textarea name="details" rows={1} value={formData.details} onChange={handleChange} className={`${inputStyle} resize-none`} style={{ backgroundColor: T.bg, color: T.text, borderColor: T.border }}></textarea>
                             </div>
                         </div>
 
-                        {/* 💡 3. เส้นคั่นปุ่ม Submit เปลี่ยนสีตาม T.border */}
-                        <div className="mt-8 pt-6 border-t" style={{ borderColor: T.border }}>
-                            <button type="submit" disabled={submitStatus === 'submitting'}
-                                className={`w-full py-3.5 rounded-[12px] font-bold text-white transition-all duration-200 
-                                    ${submitStatus === 'success' ? 'bg-[#10b981] shadow-[0_4px_14px_rgba(16,185,129,0.3)]' :
-                                    submitStatus === 'error' ? 'bg-[#ef4444] shadow-[0_4px_14px_rgba(239,68,68,0.3)]' :
-                                    'hover:brightness-110 shadow-lg'
-                                    } disabled:opacity-50 disabled:cursor-not-allowed`}
-                                // 💡 ถ้าไม่ใช่ success/error ให้ใช้สี accent จากธีม
-                                style={submitStatus === 'idle' || submitStatus === 'submitting' ? { backgroundColor: T.accent } : {}}
+                        <button onClick={addToQueue} className="w-full py-3.5 mt-6 bg-gradient-to-r from-[#8b5cf6] to-[#7c3aed] text-white rounded-xl font-bold shadow-[0_10px_20px_rgba(139,92,246,0.3)] hover:shadow-[0_15px_25px_rgba(139,92,246,0.4)] hover:-translate-y-0.5 transition-all active:scale-95 flex items-center justify-center gap-2">
+                           <span>➕ เพิ่มลงคิวรายการ</span>
+                        </button>
+                    </div>
+                </div>
+
+                {/* ─── ฝั่งขวา: รายการในคิว (Equal Height + Compact Cards) ─── */}
+                <div className="lg:w-7/12 flex flex-col">
+                    <div className="flex-grow border rounded-[24px] p-6 shadow-inner flex flex-col bg-gray-50/50 dark:bg-black/10" style={{ borderColor: T.border }}>
+                        <div className="flex justify-between items-center mb-6">
+                            <h2 className="font-bold text-lg" style={{ color: T.text }}>Queue Preview <span className="ml-2 px-2 py-0.5 bg-[#8b5cf6] text-white text-xs rounded-full">{queue.length}</span></h2>
+                            {queue.length > 0 && <button onClick={() => setQueue([])} className="text-xs font-semibold text-red-500 hover:text-red-600 transition-colors">ล้างคิวทั้งหมด</button>}
+                        </div>
+
+                        <div className="flex-grow overflow-y-auto max-h-[580px] pr-2 custom-scrollbar space-y-3">
+                            {queue.length === 0 ? (
+                                <div className="h-full flex flex-col items-center justify-center border-2 border-dashed rounded-3xl opacity-40" style={{ borderColor: T.border }}>
+                                    <p className="text-sm font-medium" style={{ color: T.muted }}>ไม่พบรายการรอประมวลผล</p>
+                                </div>
+                            ) : (
+                                queue.map((row) => (
+                                    <div key={row.tempId} className="group relative border rounded-xl p-3.5 bg-white dark:bg-[#1a1a1a] shadow-sm hover:shadow-md transition-all border-l-4" style={{ backgroundColor: T.surface, borderColor: T.border }}>
+                                        <div className="flex justify-between items-start">
+                                            <div className="flex flex-col">
+                                                <span className="text-[10px] font-bold" style={{ color: T.text }}>{row.pv_no}</span>
+                                                <span className="text-[13px] font-bold" style={{ color: T.text }}>{row.receiver || 'ไม่ระบุผู้รับ'}</span>
+                                            </div>
+                                            <div className="text-right">
+                                                <span className="text-[14px] font-black" style={{ color: T.text }}>฿{row.amount.toLocaleString(undefined, { minimumFractionDigits: 2 })}</span>
+                                                <div className="text-[10px] opacity-60" style={{ color: T.muted }}>วันที่จ่าย:{ row.pay_date || 'ไม่ระบุวันที่'}</div>
+                                                <div className="text-[10px] opacity-60" style={{ color: T.muted }}>วันที่จ่ายจริง:{ row.actual_pay_date || 'ไม่ระบุวันที่'}</div>
+                                            </div>
+                                        </div>
+                                        <div className="mt-2 flex gap-4 text-[10px]" style={{ color: T.muted }}>
+                                            <span> {row.ac_no}</span>
+                                            {row.is_processed === 'true' && <span className="text-green-500 font-bold">● ผ่านแล้ว</span>}
+                                            {row.details && <span> รายละเอียด: {row.details}</span>}
+                                        </div>
+                                        <button onClick={() => setQueue(queue.filter(q => q.tempId !== row.tempId))} className="absolute -right-2 -top-2 bg-red-500 text-white w-6 h-6 rounded-full flex items-center justify-center shadow-lg opacity-0 group-hover:opacity-100 transition-all hover:scale-110">✕</button>
+                                    </div>
+                                ))
+                            )}
+                        </div>
+
+                        <div className="mt-6">
+                            <button onClick={handleBulkSubmit} disabled={queue.length === 0 || submitStatus === 'submitting'}
+                                className={`w-full py-4 rounded-2xl font-black text-lg transition-all shadow-xl flex items-center justify-center gap-3
+                                    ${submitStatus === 'success' ? 'bg-green-500 text-white' : 
+                                      submitStatus === 'error' ? 'bg-red-500 text-white' : 
+                                      'bg-gray-900 dark:bg-white dark:text-gray-900 hover:scale-[1.01] active:scale-95'}
+                                    disabled:opacity-30 disabled:grayscale disabled:cursor-not-allowed`}
                             >
-                                {submitStatus === 'submitting' ? 'กำลังบันทึกข้อมูล...' :
-                                    submitStatus === 'success' ? '✅ บันทึกข้อมูลสำเร็จเรียบร้อย!' :
-                                    submitStatus === 'error' ? '❌ เกิดข้อผิดพลาด กรุณาตรวจสอบข้อมูล' :
-                                    'บันทึกข้อมูลเข้า Database'}
+                                {submitStatus === 'submitting' ? '🚀 PROCESSING...' : 
+                                 submitStatus === 'success' ? '✅ COMPLETED' : 
+                                 submitStatus === 'error' ? '❌ FAILED' : `เพิ่มข้อมูล ${queue.length} แถว`}
                             </button>
                         </div>
-                    </form>
+                    </div>
                 </div>
             </div>
         </div>

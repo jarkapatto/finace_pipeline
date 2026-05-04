@@ -1,3 +1,4 @@
+import re
 import sys
 import os
 sys.path.insert(0, os.path.abspath(os.path.dirname(__file__)))
@@ -42,47 +43,64 @@ BANK_CONFIGS = {
 }
 
 def detect_bank_from_pdf(doc):
+    print(">>> [START] detect_bank_from_pdf: กำลังตรวจสอบชื่อธนาคารจาก PDF")
     try:
-        # 🎯 ท่าไม้ตาย: ดึงข้อความมาแค่ 500 ตัวอักษรแรก ([:500]) 
-        # เพื่อบังคับให้มันหา Signature แค่บริเวณโลโก้หัวกระดาษเท่านั้น!
         header_text = doc[0].get_text()[:500].lower()
-        
         for bank_name, config in BANK_CONFIGS.items():
             for sig in config["signature"]:
                 if sig in header_text:
-                    print(f"✅ ตรวจพบธนาคารจากหัวกระดาษ: {bank_name}")
+                    print(f"<<< [END] detect_bank_from_pdf: สำเร็จ -> ตรวจพบธนาคาร {bank_name}")
                     return bank_name
     except Exception as e:
-        print(f"⚠️ ตรวจหาธนาคารไม่สำเร็จ: {e}")
+        print(f"!!! [ERROR] detect_bank_from_pdf: {e}")
     
-    print("⚠️ ไม่ทราบธนาคาร ใช้ค่าเริ่มต้น (UNKNOWN)")
+    print("<<< [END] detect_bank_from_pdf: ไม่พบ Signature ที่ตรงกัน -> กลับไปใช้ UNKNOWN")
     return "UNKNOWN"
 
 def get_db_transactions():
+    print(">>> [START] get_db_transactions: กำลังดึงข้อมูลจาก Database")
     try:
         conn = psycopg2.connect(**DB_CONFIG)
         cur = conn.cursor()
         
-        # 💡 1. เปลี่ยนมาดึง check_pass_date แทน pay_date (เช็คชื่อคอลัมน์ใน DB ให้ตรงด้วยนะครับ)
-        query = "SELECT check_passed_date, amount, details, receiver FROM invoices"
+        query = """
+            SELECT check_passed_date, amount, details, receiver, ac_no, id, pv_no 
+            FROM invoices 
+            WHERE is_processed = false 
+            AND amount IS NOT NULL 
+            AND amount > 0
+        """
         cur.execute(query)
         rows = cur.fetchall()
         
-        # 💡 2. แพ็คลง JSON โดยใช้ key ว่า check_pass_date 
-        db_list = [
-            {
-                "check_passed_date": str(r[0]), 
-                "amount": float(r[1]), 
+        db_list = []
+        for r in rows:
+            # DB เก็บเป็น 1500 (ไม่มีคอมม่า) แต่ใน PDF มักจะเป็น 1,500.00
+            raw_amount = float(r[1]) if r[1] else 0.0
+            formatted_amount = "{:,.2f}".format(raw_amount) # แปลงเป็น 1,500.00 ส่งให้ AI ช่วยดู
+            
+            db_list.append({
+                "check_passed_date": str(r[0]) if r[0] else None, 
+                "amount_raw": raw_amount,           # เก็บค่าดิบไว้ใช้เอง
+                "amount_fmt": formatted_amount,     # ส่งค่ามีคอมม่าให้ AI จับคู่ภาพ
                 "details": str(r[2] or ""), 
-                "receiver": str(r[3] or "")
-            } 
-            for r in rows
-        ]
+                "receiver": str(r[3] or ""),
+                "ac_no": str(r[4] or ""),  
+                "invoice_id": r[5], 
+                "pv_no": str(r[6] or "") 
+            })
         
         cur.close()
         conn.close()
+        print(f"<<< [END] get_db_transactions: สำเร็จ -> พบข้อมูล {len(db_list)} รายการ")
         return db_list
+        
     except Exception as e:
+        print(f"!!! [ERROR] get_db_transactions: {e}")
+        return []
+        
+    except Exception as e:
+        # พิมพ์ Error ออกมาดูแบบชัดๆ เผื่อชื่อคอลัมน์ใน DB ไม่ตรง
         print(f"❌ DB Error: {e}")
         return []
 
@@ -120,6 +138,48 @@ def get_ai_pairing(image_bytes, db_data, bank_name):
         print("⚠️ AI คืนค่าที่ไม่ใช่ JSON หรือหาคู่ไม่เจอ")
         return []
     
+
+def get_pairing_preview(client, image_bytes, bank_name):
+    print(f">>> [START] get_pairing_preview: สั่ง AI อ่านเฉพาะยอดเงินจาก PDF (ธนาคาร: {bank_name})")
+    
+    prompt = f"""
+    คุณคือระบบ OCR สกัดข้อมูลจาก Bank Statement ของ {bank_name}
+
+    ภารกิจ:
+    1. ค้นหา "วันที่ของเอกสาร" หรือ "วันที่ทำรายการ" (Document Date) 
+       - ให้แปลง พ.ศ. เป็น ค.ศ. (ลบด้วย 543)
+       - ตอบในรูปแบบ YYYY-MM-DD เท่านั้น (เช่น 21 เมษายน 2569 ให้ตอบ 2026-04-21)
+    2. หาเฉพาะตัวเลขในคอลัมน์ "เงินออก / หักบัญชี / Withdrawal" เท่านั้น
+    
+    กฎ:
+    - amounts ให้เอามาแค่ตัวเลขและลูกน้ำ (เช่น "1,500.00")
+    - หากหาวันที่ไม่เจอ ให้ใส่ document_date เป็น null
+
+    ตอบกลับเป็น JSON Object แบบนี้เท่านั้น (ห้ามมีคำอธิบายอื่น):
+    {{
+        "document_date": "2026-04-21",
+        "amounts": ["58200.00", "82725.56", "8261.00"]
+    }}
+    """
+
+    try:
+        response = client.models.generate_content(
+            model="gemini-3.1-flash-lite-preview", 
+            contents=[prompt, types.Part.from_bytes(data=image_bytes, mime_type="image/jpeg")]
+        )
+        
+        raw_text = response.text.strip()
+        # เปลี่ยน Regex เป็นหาปีกกา {} สำหรับ JSON Object
+        json_match = re.search(r'\{.*\}', raw_text, re.DOTALL)
+        if json_match:
+            result = json.loads(json_match.group(0))
+            print(f"<<< [END] AI อ่านข้อมูลได้: วันที่={result.get('document_date')}, ยอด={len(result.get('amounts', []))} รายการ")
+            return result
+        return {"document_date": None, "amounts": []}
+    except Exception as e:
+        print(f"!!! [ERROR] AI: {e}")
+        return {"document_date": None, "amounts": []}
+
 def draw_checkmark(page, x, y):
     """ วาดเครื่องหมายถูกสีเขียวที่พิกัด x, y """
     # กำหนดความกว้างและความสูงของเครื่องหมายถูก
@@ -137,75 +197,80 @@ def draw_checkmark(page, x, y):
     # ลากเส้น p2 -> p3 (หางยาว)
     page.draw_line(p2, p3, color=(0, 0.6, 0), width=1.5)
 
-def run_reconcile(input_pdf_path):
-    doc = fitz.open(input_pdf_path)
-    my_db_data = get_db_transactions()
+def run_reconcile(input_pdf_path, output_pdf_path, selected_items, bank_configs, font_path):
+    print(f"\n>>> [START] run_reconcile: กำลังเริ่มวาด PDF จากรายการที่ยืนยันแล้ว ({len(selected_items)} รายการ)")
     
-    if not my_db_data: return None
+    try:
+        doc = fitz.open(input_pdf_path)
+        
+        # ตรวจหาธนาคาร เพื่อเอาพิกัด X ของแบงก์นั้นๆ
+        bank_name = detect_bank_from_pdf(doc)
+        bank_settings = bank_configs.get(bank_name, bank_configs["UNKNOWN"])
 
-    # 🎯 ตรวจหาว่าไฟล์นี้คือแบงก์อะไร!
-    bank_name = detect_bank_from_pdf(doc)
-    bank_settings = BANK_CONFIGS[bank_name]
+        for page_num, page in enumerate(doc):
+            used_y_coords = [] # เก็บบรรทัดที่เคยวาดไปแล้วในหน้านี้ จะได้ไม่เขียนทับกัน
 
-    for page in doc:
-        pix = page.get_pixmap(matrix=fitz.Matrix(2, 2))
-        img_bytes = pix.tobytes("jpeg")
-        try:
-            # 🎯 ส่งชื่อธนาคารไปบอก AI ด้วย
-            matches = get_ai_pairing(img_bytes, my_db_data, bank_name)
-            
-            for item in matches:
-                search_text = item.get('amount_str', '')
-                if not search_text: continue
+            for item in selected_items:
+                search_text = item.get('amount_str', '').strip()
+                if not search_text: 
+                    continue
                 
+                # --- ระบบค้นหาแบบยืดหยุ่น (แก้ปัญหาหาพิกัดไม่เจอ) ---
                 text_instances = page.search_for(search_text)
+                
+                if not text_instances and "," in search_text:
+                    text_instances = page.search_for(search_text.replace(",", ""))
+                    
+                if not text_instances and "." in search_text:
+                    text_instances = page.search_for(search_text.split(".")[0])
+                # ----------------------------------------------------
+
                 if text_instances:
-                    inst = text_instances[0] 
+                    target_inst = None
+                    # กรองตำแหน่งที่ยังไม่เคยถูกเขียน (ป้องกันการเขียนทับกรณีเลขซ้ำ)
+                    for inst in text_instances:
+                        if not any(abs(inst.y0 - u_y) < 5 for u_y in used_y_coords):
+                            target_inst = inst
+                            used_y_coords.append(inst.y0)
+                            break
                     
-                    # 🎯 ใช้พิกัด X จาก Config ของธนาคารนั้นๆ
-                    real_x = bank_settings["text_x"]
-                    text_width = bank_settings["text_width"]
-                    
-                    details_text = item.get('details', '') or ''
-                    receiver_text = item.get('receiver', '') or ''
-                    
-                    if receiver_text and receiver_text in details_text:
-                        details_text = details_text.replace(receiver_text, "").strip()
-                        if details_text.endswith('-'):
-                            details_text = details_text[:-1].strip()
-
-                    if receiver_text:
-                        combined_text = f"{details_text}\n({receiver_text})"
-                    else:
-                        combined_text = details_text
+                    if target_inst:
+                        real_x = bank_settings["text_x"]
+                        text_width = bank_settings["text_width"]
                         
-                    rect_y0 = inst.y0 - 5
-                    rect_y1 = inst.y1 + 50      
-                    # 🎯 ความกว้างกล่องข้อความปรับตามธนาคาร
-                    rect_x1 = real_x + text_width      
-                    
-                    text_rect = fitz.Rect(real_x, rect_y0, rect_x1, rect_y1)
-                    
-                    page.insert_textbox(
-                        text_rect, 
-                        combined_text, 
-                        fontfile=FONT_PATH, 
-                        fontname="thai", 
-                        fontsize=11, 
-                        color=(1, 0, 0),
-                        align=0 
-                    )
-                    
-                    # วาดเครื่องหมายถูกที่ตำแหน่งเดิม (หลังตัวเลขยอดเงิน)
-                    draw_checkmark(page, inst.x1 + 10, inst.y1 - 2)
-                    
-        except Exception as e:
-            print(f"❌ Error reconciliation loop: {e}")
-            continue
+                        details_text = item.get('details', '') or ''
+                        receiver_text = item.get('receiver', '') or ''
+                        
+                        # จัดฟอร์แมตข้อความ (ตัดชื่อผู้รับซ้ำซ้อน)
+                        if receiver_text and receiver_text in details_text:
+                            details_text = details_text.replace(receiver_text, "").strip()
+                            if details_text.endswith('-'):
+                                details_text = details_text[:-1].strip()
 
-    output_path = "backend/outputs/verified_statement.pdf"
-    os.makedirs("backend/outputs", exist_ok=True)
-    doc.save(output_path)
-    print('บันทึกสำเร็จแล้วที่:', output_path)
-    doc.close()
-    return output_path
+                        combined_text = f"{details_text}\n({receiver_text})" if receiver_text else details_text
+                            
+                        # วาดกล่องข้อความ
+                        rect_y0 = target_inst.y0 - 5
+                        rect_y1 = target_inst.y1 + 50      
+                        rect_x1 = real_x + text_width      
+                        text_rect = fitz.Rect(real_x, rect_y0, rect_x1, rect_y1)
+                        
+                        page.insert_textbox(
+                            text_rect, combined_text, 
+                            fontfile=font_path, fontname="thai-bold", 
+                            fontsize=11, color=(1, 0, 0), align=0 
+                        )
+                        
+                        # วาดเครื่องหมายถูกที่ตำแหน่งเดิม (หลังตัวเลขยอดเงิน)
+                        draw_checkmark(page, target_inst.x1 + 10, target_inst.y1 - 2)
+
+        # บันทึกไฟล์ทับตาม output_pdf_path ที่ส่งมาจาก API
+        doc.save(output_pdf_path)
+        doc.close()
+        
+        print(f"<<< [END] run_reconcile: วาด PDF สำเร็จ! บันทึกที่ -> {output_pdf_path}")
+        return True
+        
+    except Exception as e:
+        print(f"!!! [ERROR] run_reconcile (ตอนวาด PDF): {e}")
+        raise e  # โยน Error กลับไปให้ API ทำการ Rollback DB

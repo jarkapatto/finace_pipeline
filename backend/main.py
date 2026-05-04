@@ -1,4 +1,5 @@
-from fastapi import FastAPI, UploadFile, File, BackgroundTasks, HTTPException, Depends, Request, APIRouter, Query, Depends
+import asyncio
+from fastapi import FastAPI, Form, UploadFile, File, BackgroundTasks, HTTPException, Depends, Request, APIRouter, Query, Depends
 import psycopg2
 from sqlalchemy.orm import sessionmaker, Session
 import sys
@@ -15,7 +16,7 @@ from pdf2image import convert_from_path
 from fastapi.middleware.cors import CORSMiddleware
 import io
 from fastapi.responses import StreamingResponse ,FileResponse, Response
-from reconcile_statement import DB_CONFIG, run_reconcile
+from reconcile_statement import BANK_CONFIGS, DB_CONFIG, FONT_PATH, detect_bank_from_pdf, get_db_transactions, get_ai_pairing, get_pairing_preview, run_reconcile
 sys.path.insert(0, os.path.abspath(os.path.dirname(__file__)))
 import fitz
 from pydantic import BaseModel
@@ -385,6 +386,7 @@ def save_to_db(data):
         return False
     finally:
         db.close()
+
 # Backend (FastAPI)
 @app.delete("/api/invoices/{invoice_id}")
 def delete_invoice(invoice_id: int):
@@ -450,6 +452,191 @@ async def verify_statement(file: UploadFile = File(...)):
         return FileResponse(output_file, media_type='application/pdf', filename="verified.pdf")
     finally:
         if os.path.exists(temp_input): os.remove(temp_input)
+
+# ==========================================
+# 1. API สำหรับสแกนและพรีวิว (หาคู่แต่ยังไม่วาด)
+# ==========================================
+@app.post("/api/preview-reconcile")
+async def preview_reconcile(file: UploadFile = File(...), db: Session = Depends(get_db)):
+    print(f"\n=======================================================")
+    print(f">>> [START] API: /api/preview-reconcile | รับไฟล์: {file.filename}")
+    
+    temp_input = f"temp_pre_{file.filename}"
+    doc = None
+    
+    try:
+        with open(temp_input, "wb") as buffer:
+            buffer.write(await file.read())
+
+        doc = fitz.open(temp_input)
+        bank_name = detect_bank_from_pdf(doc) 
+        
+        print("  > กำลังดึงข้อมูลรอตรวจสอบจาก Database...")
+        db_data = get_db_transactions() 
+        
+        all_pdf_amounts = [] 
+        doc_date = None # 🎯 ตัวแปรเก็บวันที่ของเอกสาร
+        total_pages = len(doc)
+        print(f"  > 📄 พบเอกสาร PDF ทั้งหมด {total_pages} หน้า")
+
+        for page_num, page in enumerate(doc):
+            print(f"\n  > --- กำลังประมวลผล หน้าที่ {page_num + 1}/{total_pages} ---")
+            pix = page.get_pixmap(matrix=fitz.Matrix(3, 3))
+            img_bytes = pix.tobytes("jpeg")
+
+            # AI ตอบกลับมาเป็น Dict: {"document_date": "2026-04-21", "amounts": [...]}
+            ai_result = get_pairing_preview(client, img_bytes, bank_name)
+            
+            # 🎯 ถ้ายังไม่มีวันที่ และ AI หาวันที่เจอ ให้เก็บไว้ใช้เลย
+            if not doc_date and ai_result.get("document_date"):
+                doc_date = ai_result["document_date"]
+
+            all_pdf_amounts.extend(ai_result.get("amounts", [])) 
+            
+            if total_pages > 1 and page_num < total_pages - 1:
+                await asyncio.sleep(1) 
+
+        print(f"\n  > 📅 วันที่เอกสารที่ AI พบ: {doc_date}")
+
+        print(f"\n  > 💰 ยอดเงินที่ AI สกัดได้จากทุกหน้า รวม {len(all_pdf_amounts)} รายการ:")
+        print(f"  > {all_pdf_amounts}")
+
+        # 🎯 2. ให้ Python ทำหน้าที่จับคู่กับ Database
+        matches = []
+        used_db_ids = set()
+
+        print("\n  > 🧠 กำลังใช้ Python เทียบยอดเงินกับ Database...")
+        for amount_str in all_pdf_amounts:
+            try:
+                # แปลง "58,200.00" เป็น 58200.0
+                pdf_val = float(str(amount_str).replace(",", "").strip())
+            except ValueError:
+                continue
+
+            for db_row in db_data:
+                db_id = db_row["invoice_id"]
+                db_val = float(db_row["amount_raw"]) # ยอดเงินจาก DB
+
+                # เงื่อนไข: ยอดเงินตรงกันเป๊ะ และยังไม่ถูกดึงไปโชว์
+                if pdf_val == db_val and db_id not in used_db_ids:
+                    matches.append({
+                        "invoice_id": db_id,
+                        "pv_no": db_row["pv_no"],
+                        "ac_no": db_row["ac_no"],
+                        "amount_str": amount_str, 
+                        "details": db_row["details"],
+                        "receiver": db_row["receiver"],
+                        "document_date": doc_date
+                    })
+                    used_db_ids.add(db_id)
+        
+        print("\n  > 📋 ข้อมูลที่จับคู่สำเร็จพร้อมส่งให้ Frontend (JSON):")
+        try:
+            print(json.dumps(matches, indent=4, ensure_ascii=False), flush=True)
+        except Exception as e:
+            print(f"  > ⚠️ พิมพ์ JSON ไม่ได้: {e}")
+        finally:
+            # 🎯 1. สั่งปิด doc อย่างปลอดภัยก่อนลบ
+            if doc is not None:
+                doc.close()
+                
+            # 🎯 2. สั่งลบไฟล์ (ใส่ try-except คลุมไว้อีกชั้น)
+            if os.path.exists(temp_input): 
+                try:
+                    os.remove(temp_input)
+                    print(f"  > ลบไฟล์ชั่วคราวสำเร็จ: {temp_input}")
+                except Exception as remove_err:
+                    print(f"  > ⚠️ ไม่สามารถลบไฟล์ชั่วคราวได้ (อาจจะยังติด Process อื่น): {remove_err}")
+
+        print(f"<<< [END] API: preview-reconcile | จับคู่สำเร็จ {len(matches)} รายการ")
+        print(f"=======================================================\n")
+        
+        return matches
+
+    except Exception as e:
+        print(f"!!! [ERROR] API preview-reconcile พัง: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+        
+    finally:
+        if os.path.exists(temp_input): 
+            os.remove(temp_input)
+
+
+@app.post("/api/finalize-reconcile")
+async def finalize_reconcile(
+    file: UploadFile = File(...), 
+    items: str = Form(...), 
+    db: Session = Depends(get_db)
+):
+    """
+    Step 2: รับรายการที่ลูกค้ายืนยัน -> วาด PDF -> อัปเดต Database
+    """
+    print(f"\n=======================================================")
+    print(f">>> [START] API: /api/finalize-reconcile | รับไฟล์: {file.filename}")
+    
+    try:
+        selected_items = json.loads(items)
+        print(f"  > จำนวนรายการที่ผู้ใช้ยืนยัน: {len(selected_items)} รายการ")
+    except json.JSONDecodeError:
+        print("!!! [ERROR] JSON จากหน้าเว็บส่งมาผิดฟอร์แมต")
+        raise HTTPException(status_code=400, detail="รูปแบบ JSON ไม่ถูกต้อง")
+
+    temp_input = f"temp_fin_{file.filename}"
+    output_pdf = f"verified_{file.filename}"
+    
+    try:
+        # บันทึกไฟล์ที่รับมาอีกรอบ
+        with open(temp_input, "wb") as buffer:
+            buffer.write(await file.read())
+
+        # 1. วาด PDF
+        print("  > 1. กำลังวาด PDF ทับรายการที่ยืนยันแล้ว...")
+        # (หมายเหตุ: เช็ก Argument ของ run_reconcile ให้ตรงกับที่พี่เขียนไว้ในไฟล์แยกด้วยนะครับ)
+        run_reconcile(temp_input, output_pdf, selected_items, BANK_CONFIGS, FONT_PATH)
+        
+        # 2. อัปเดต Database
+        print("  > 2. กำลังอัปเดตสถานะใน Database...")
+        updated_count = 0
+        for item in selected_items:
+            invoice_id = item.get('invoice_id')
+            doc_date_str = item.get('document_date') # 🎯 จะได้มาเป็น String เช่น "2026-04-21"
+            
+            if invoice_id:
+                inv = db.query(Invoice).filter(Invoice.id == invoice_id).first()
+                if inv:
+                    inv.is_processed = True
+                    
+                    # 🎯 บันทึกเป็น String (VARCHAR) ลง Database ตรงๆ
+                    if doc_date_str:
+                        inv.check_passed_date = str(doc_date_str)
+                    else:
+                        # กันเหนียว: ถ้าหาใน PDF ไม่เจอ ให้ใช้วันที่ปัจจุบันแปลงเป็น String "YYYY-MM-DD"
+                        inv.check_passed_date = datetime.now().strftime("%Y-%m-%d")
+                        
+                    updated_count += 1
+                    
+        db.commit()
+        print(f"  > อัปเดต Database สำเร็จจำนวน {updated_count} รายการ")
+
+        print(f"<<< [END] API: finalize-reconcile | กำลังส่งไฟล์ {output_pdf} กลับไปให้ผู้ใช้")
+        print(f"=======================================================\n")
+        
+        return FileResponse(output_pdf, media_type='application/pdf', filename=output_pdf)
+
+    except Exception as e:
+        # ⚠️ สำคัญมาก: ถ้าวาด PDF พัง หรืออัปเดต DB ไม่ครบ ต้อง Rollback ย้อนคืนข้อมูลทั้งหมด
+        db.rollback() 
+        print(f"!!! [ERROR] API finalize-reconcile พัง (ทำการ Rollback DB แล้ว): {e}")
+        raise HTTPException(status_code=500, detail=f"เกิดข้อผิดพลาด: {str(e)}")
+        
+    finally:
+        # ลบไฟล์ชั่วคราว
+        if os.path.exists(temp_input): 
+            os.remove(temp_input)
+            print(f"  > ลบไฟล์ชั่วคราวฝั่ง Input: {temp_input}")
+            
+        # หมายเหตุ: เราจะไม่ลบ output_pdf ตรงนี้ เพราะ FileResponse ต้องใช้ไฟล์นี้เพื่อส่งกลับไปให้หน้าเว็บ
+        # (หากต้องการลบอัตโนมัติหลังส่งไฟล์เสร็จ ต้องใช้ BackgroundTasks ของ FastAPI ครับ)
 
 class InvoiceCreate(BaseModel):
     actual_pay_date: str
@@ -619,6 +806,7 @@ def export_cashflow_table(db: Session = Depends(get_db)):
             today_str = today.strftime('%Y-%m-%d')
             dues_today_amt = sum(inv.amount for inv in pending_invoices if str(inv.ac_no).strip() == clean_bank_acc and str(inv.pay_date).strip() <= today_str)
             
+            # เก็บเป็นค่าลบเหมือนเดิมครับ 
             val_today_dues = -dues_today_amt if dues_today_amt > 0 else 0
             row[col_dues[0]] = val_today_dues
             group_totals[col_dues[0]] += val_today_dues
@@ -628,11 +816,13 @@ def export_cashflow_table(db: Session = Depends(get_db)):
             for d, col_name in zip(dues_dates[1:], col_dues[1:]):
                 d_str = d.strftime('%Y-%m-%d')
                 day_amt = sum(inv.amount for inv in pending_invoices if str(inv.ac_no).strip() == clean_bank_acc and str(inv.pay_date).strip() == d_str)
+                
+                # เก็บเป็นค่าลบเหมือนเดิม
                 val = -day_amt if day_amt > 0 else 0
                 row[col_name] = val
                 group_totals[col_name] += val
                 grand_totals[col_name] += val
-                running_balance += val 
+                running_balance += val
                     
             row["Balance"] = running_balance
             group_totals["Balance"] += running_balance
@@ -659,7 +849,11 @@ def export_cashflow_table(db: Session = Depends(get_db)):
             fill_sub = PatternFill(start_color="FFF2CC", end_color="FFF2CC", fill_type="solid")
             fill_grand = PatternFill(start_color="F4B084", end_color="F4B084", fill_type="solid")
             border = Border(left=Side(style='thin'), right=Side(style='thin'), top=Side(style='thin'), bottom=Side(style='thin'))
-            num_format = '#,##0;[Red]-#,##0;"-"'
+
+            # 🎯 Format ที่ซ่อนเครื่องหมายลบ
+            fmt_normal = '#,##0;#,##0;"-"'        # สีดำ (ยอดเงินยังพอ)
+            fmt_alert = '#,##0;[Red]#,##0;"-"'   # สีแดง (เงินช็อตแล้ว!)
+            fmt_balance = '#,##0;[Red]-#,##0;"-"' # ช่อง Balance โชว์ลบแดงปกติ
 
             for c_idx, cell in enumerate(ws[1]):
                 cell.value = str(cell.value).strip() 
@@ -671,21 +865,53 @@ def export_cashflow_table(db: Session = Depends(get_db)):
             for i in range(2, len(df.columns) + 1):
                 ws.column_dimensions[get_column_letter(i)].width = 13
 
+            balance_col_idx = df.columns.get_loc("Balance")
+            today_bal_idx = 3 # คอลัมน์ที่ 3 (Index 3) คือยอดเงินตั้งต้นของวันนี้
+
             for r_idx, row_cells in enumerate(ws.iter_rows(min_row=2), start=2):
                 name = str(row_cells[0].value)
                 is_sub = name.startswith("รวม ") and "ทั้งหมด" not in name
                 is_grand = name == "รวม ทั้งหมด"
 
+                # 🧠 อ่านยอดเงินตั้งต้นของบัญชีนี้ (จากคอลัมน์ col_today_bal)
+                try:
+                    current_running_bal = float(row_cells[today_bal_idx].value or 0)
+                except (ValueError, TypeError):
+                    current_running_bal = 0.0
+
                 for c_idx, cell in enumerate(row_cells):
                     cell.border = border
                     cell.alignment = Alignment(horizontal='left' if c_idx == 0 else 'right')
-                    if c_idx > 0: cell.number_format = num_format
+                    
+                    if c_idx > 0: 
+                        # ถ้าเป็นคอลัมน์ช่วง "รายจ่ายรายวัน" (Dues)
+                        if today_bal_idx < c_idx < balance_col_idx:
+                            val = 0.0
+                            try:
+                                val = float(cell.value or 0)
+                            except (ValueError, TypeError):
+                                pass
+                            
+                            # จำลองการหักเงินไปเรื่อยๆ ในแต่ละวัน
+                            current_running_bal += val # (val เป็นยอดติดลบ)
+                            
+                            # 🎯 ตัดสินใจให้สี: ถ้าหักแล้วเงินเก็บติดลบ ให้เป็นสีแดงทันที
+                            if current_running_bal < 0:
+                                cell.number_format = fmt_alert
+                            else:
+                                cell.number_format = fmt_normal
+                                
+                        elif c_idx == balance_col_idx:
+                            cell.number_format = fmt_balance # ช่อง Balance สรุป
+                        else:
+                            cell.number_format = fmt_balance # ช่องเงินตั้งต้น
 
+                    # จัดการสีพื้นหลังของแถวรวม (Subtotal / Grandtotal)
                     if is_grand: cell.font, cell.fill = f_bold, fill_grand
                     elif is_sub: cell.font, cell.fill = f_bold, fill_sub
                     else:
                         cell.font = f_normal
-                        if c_idx == 3: cell.fill = fill_today_bal
+                        if c_idx == today_bal_idx: cell.fill = fill_today_bal
 
         output.seek(0)
         return StreamingResponse(output, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
