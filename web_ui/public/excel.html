@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+    <meta charset="UTF-8">
+    <title>Excel Editor</title>
+    <!-- 🎯 1. อัปเดต CSS ลำดับการโหลดสำคัญมาก -->
+    <link rel='stylesheet' href='https://cdn.jsdelivr.net/npm/luckysheet/dist/plugins/css/pluginsCss.css' />
+    <link rel='stylesheet' href='https://cdn.jsdelivr.net/npm/luckysheet/dist/plugins/plugins.css' />
+    <link rel='stylesheet' href='https://cdn.jsdelivr.net/npm/luckysheet/dist/css/luckysheet.css' />
+    <link rel='stylesheet' href='https://cdn.jsdelivr.net/npm/luckysheet/dist/assets/iconfont/iconfont.css' />
+    
+    <script src="https://cdn.jsdelivr.net/npm/luckysheet/dist/plugins/js/plugin.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/luckysheet/dist/luckysheet.umd.js"></script>
+    <!-- 🎯 2. ใช้ LuckyExcel เวอร์ชันล่าสุดเสมอ (ไม่ระบุเลขเพื่อเอาตัวแก้บั๊ก Style ล่าสุด) -->
+    <script src="https://cdn.jsdelivr.net/npm/luckyexcel/dist/luckyexcel.umd.js"></script>
+
+    <style>
+        body, html { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
+        #header { background: #ffffff; height: 60px; display: flex; justify-content: space-between; align-items: center; padding: 0 20px; border-bottom: 1px solid #cbd5e1; box-shadow: 0 1px 3px rgba(0,0,0,0.1); z-index: 100; position: relative; }
+        .btn-save { background: #10b981; color: white; border: none; padding: 10px 24px; border-radius: 6px; font-weight: 600; cursor: pointer; transition: all 0.2s; }
+        .btn-save:hover { background: #059669; transform: translateY(-1px); }
+        #luckysheet-container { width: 100%; height: calc(100vh - 60px); position: absolute; top: 60px; left: 0; }
+    </style>
+</head>
+<body>
+    <div id="header">
+        <h2 style="margin:0; font-size:18px; color:#1e293b;">📊 Financial Data: sheets_project.xlsx</h2>
+        <button class="btn-save" onclick="saveData()">💾 บันทึกทับไฟล์เดิม</button>
+    </div>
+    <div id="luckysheet-container"></div>
+
+    <script>
+        window.onload = function() {
+            fetch("http://127.0.0.1:8000/api/get-excel")
+                .then(res => res.blob())
+                .then(blob => {
+                    let file = new File([blob], "temp.xlsx");
+                    
+                    // 🎯 3. ปรับ Option การแปลงไฟล์ให้เข้มข้นขึ้น
+                    LuckyExcel.transformExcelToLucky(file, function(exportJson) {
+                        if (exportJson.sheets == null || exportJson.sheets.length == 0) {
+                            alert("ไม่สามารถอ่านข้อมูล Style ได้");
+                            return;
+                        }
+
+                        // ทำลายตารางเดิมถ้ามี
+                        if (window.luckysheet && window.luckysheet.destroy) {
+                            window.luckysheet.destroy();
+                        }
+
+                        luckysheet.create({
+                            forceCalculation: true,
+                            allowUpdate: true,
+                            enableAddRow: true,
+                            enableAddBackTop: true,
+                            defaultRowHeight: 20,
+                            defaultColWidth: 73,
+                            container: 'luckysheet-container',
+                            lang: 'en',
+                            data: exportJson.sheets,
+                            title: 'Excel Editor',
+                            showinfobar: false,
+                            // 💡 เพิ่มค่าเหล่านี้เพื่อบังคับการแสดงผล Style
+                            column: 20,
+                            row: 50,
+                            allowEdit: true,
+                            fontList: [
+                                { "fontName": "Inter", "fonts": "Inter" },
+                                { "fontName": "Tahoma", "fonts": "Tahoma" },
+                                { "fontName": "Arial", "fonts": "Arial" }
+                            ],
+                            defaultFontSize: 11,
+                            // บังคับให้โหลด Style ทันที
+                            hook: {
+                                workbookCreateAfter: function() {
+                                    console.log("✅ Rendered with styles");
+                                }
+                            }
+                        });
+                    });
+                })
+                .catch(err => console.error("Fetch Error:", err));
+        };
+
+        function saveData() {
+            let data = luckysheet.getAllSheets();
+            fetch("http://127.0.0.1:8000/api/save-excel", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(data)
+            })
+            .then(res => res.json())
+            .then(data => alert("💥 บันทึกเรียบร้อย!"))
+            .catch(err => alert("เซฟไม่ได้ครับ"));
+        }
+    </script>
+</body>
+</html>

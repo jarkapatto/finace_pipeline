@@ -1,5 +1,6 @@
 import asyncio
-from fastapi import FastAPI, Form, UploadFile, File, BackgroundTasks, HTTPException, Depends, Request, APIRouter, Query, Depends
+import subprocess
+from fastapi import Body, FastAPI, Form, UploadFile, File, BackgroundTasks, HTTPException, Depends, Request, APIRouter, Query, Depends
 import psycopg2
 from sqlalchemy.orm import sessionmaker, Session
 import sys
@@ -47,6 +48,8 @@ engine = create_engine(DATABASE_URL)
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 Base = declarative_base()
 path_to_poppler = r'C:\poppler\Release-25.12.0-0\poppler-25.12.0\Library\bin'
+EXCEL_FILE_PATH = r"C:\Users\HP\coder\jubchai\etl_project\sheets_project.xlsx"
+JSON_FILE_PATH = r"C:\Users\HP\coder\jubchai\etl_project\sheets_data.json"
 
 class Invoice(Base):
     __tablename__ = "invoices"
@@ -526,7 +529,8 @@ async def preview_reconcile(file: UploadFile = File(...), db: Session = Depends(
                         "amount_str": amount_str, 
                         "details": db_row["details"],
                         "receiver": db_row["receiver"],
-                        "document_date": doc_date
+                        "document_date": doc_date,
+                        "print_no": db_row.get("print_no", ""), # ใส่ .get กันเหนียวเผื่อ DB ไม่มีคอลัมน์นี้
                     })
                     used_db_ids.add(db_id)
         
@@ -535,18 +539,6 @@ async def preview_reconcile(file: UploadFile = File(...), db: Session = Depends(
             print(json.dumps(matches, indent=4, ensure_ascii=False), flush=True)
         except Exception as e:
             print(f"  > ⚠️ พิมพ์ JSON ไม่ได้: {e}")
-        finally:
-            # 🎯 1. สั่งปิด doc อย่างปลอดภัยก่อนลบ
-            if doc is not None:
-                doc.close()
-                
-            # 🎯 2. สั่งลบไฟล์ (ใส่ try-except คลุมไว้อีกชั้น)
-            if os.path.exists(temp_input): 
-                try:
-                    os.remove(temp_input)
-                    print(f"  > ลบไฟล์ชั่วคราวสำเร็จ: {temp_input}")
-                except Exception as remove_err:
-                    print(f"  > ⚠️ ไม่สามารถลบไฟล์ชั่วคราวได้ (อาจจะยังติด Process อื่น): {remove_err}")
 
         print(f"<<< [END] API: preview-reconcile | จับคู่สำเร็จ {len(matches)} รายการ")
         print(f"=======================================================\n")
@@ -558,8 +550,25 @@ async def preview_reconcile(file: UploadFile = File(...), db: Session = Depends(
         raise HTTPException(status_code=500, detail=str(e))
         
     finally:
+        # 🎯 รวบการ Cleanup มาไว้ตรงนี้ที่เดียวให้จบ!
+        import gc
+        
+        # 1. ปิดไฟล์ PDF ก่อน
+        if doc is not None:
+            doc.close()
+            doc = None # เคลียร์ทิ้ง
+            
+        # 2. บังคับ Garbage Collector ทิ้งไฟล์จาก Memory 
+        gc.collect()
+
+        # 3. ลบไฟล์ และต้องมี Try-Except กันพัง API
         if os.path.exists(temp_input): 
-            os.remove(temp_input)
+            try:
+                os.remove(temp_input)
+                print(f"  > 🗑️ ลบไฟล์ชั่วคราวสำเร็จ: {temp_input}")
+            except Exception as e:
+                # ถ้าลบไม่ออกจริงๆ ก็แค่เตือน แต่ API จะยังส่ง matches กลับไปให้ React ได้ปกติ!
+                print(f"  > ⚠️ ลบไฟล์ไม่ได้ (WinError 32) แต่ระบบรันต่อได้: {e}")
 
 
 @app.post("/api/finalize-reconcile")
@@ -1206,6 +1215,96 @@ def delete_bank(bank_id: int, db: Session = Depends(get_db)):
         db.rollback()
         print(f"❌ [DELETE ERROR]: {str(e)}")
         raise HTTPException(status_code=500, detail=str(e))
+
+
+
+
+def transform_fortune_to_df(sheet_data_2d):
+    """ แปลงข้อมูล 2D Array จาก FortuneSheet ('data') เป็น DataFrame """
+    if not sheet_data_2d:
+        return pd.DataFrame()
+        
+    matrix = []
+    for row in sheet_data_2d:
+        if row is None: # ดักจับกรณีแถวว่าง
+            continue
+            
+        row_data = []
+        for cell in row:
+            if isinstance(cell, dict):
+                # FortuneSheet จะเก็บข้อความที่แสดงผลไว้ใน 'm' และค่าจริงๆ ใน 'v'
+                val = cell.get('m') if cell.get('m') is not None else cell.get('v')
+                row_data.append(val if val is not None else "")
+            else:
+                # กรณีเซลล์ว่าง (มักจะเป็น null)
+                row_data.append(cell if cell is not None else "")
+        matrix.append(row_data)
+        
+    return pd.DataFrame(matrix)
+
+@app.get("/api/get-excel")
+async def get_excel():
+    if os.path.exists(JSON_FILE_PATH):
+        with open(JSON_FILE_PATH, "r", encoding="utf-8") as f:
+            return json.load(f)
+    # ถ้าไม่มีไฟล์ ให้ส่งโครงสร้างเริ่มต้นไป
+    return [{"name": "Sheet1", "status": 1, "order": 0, "celldata": []}]
+
+@app.post("/api/save-excel")
+async def save_excel(data_payload: list = Body(...)):
+    # 🎯 เช็คว่าข้อมูลที่ส่งมาต้องไม่ว่างเปล่า
+    if not data_payload or len(data_payload) == 0:
+        return {"status": "error", "message": "ได้รับข้อมูลว่างเปล่า ยกเลิกการบันทึก"}
+
+    try:
+        # 1. บันทึกเป็น JSON เผื่อใช้เป็น Raw Data
+        with open(JSON_FILE_PATH, "w", encoding="utf-8") as f:
+            json.dump(data_payload, f, ensure_ascii=False, indent=4)
+
+        # 2. แปลงลง Excel (ถ้ายังจำเป็นต้องใช้)
+        with pd.ExcelWriter(EXCEL_FILE_PATH, engine='openpyxl') as writer:
+            for sheet in data_payload:
+                sheet_name = sheet.get('name', 'Sheet1')
+                
+                # 🚨 จุดเปลี่ยนสำคัญ: ดึงคีย์ 'data' แทน 'celldata'
+                data_2d = sheet.get('data', []) 
+                
+                # แปลงร่างเป็น DataFrame
+                df = transform_fortune_to_df(data_2d)
+                
+                # บันทึกลงชีท
+                if not df.empty:
+                    df.to_excel(writer, sheet_name=sheet_name, index=False, header=False)
+                else:
+                    # ถ้าชีทว่าง ก็สร้างชีทเปล่าๆ ไว้
+                    pd.DataFrame().to_excel(writer, sheet_name=sheet_name)
+
+        return {"status": "success"}
+    except Exception as e:
+        import traceback
+        print(traceback.format_exc()) # ปริ้นท์ Error ดูใน Console ของ FastAPI
+        return {"status": "error", "message": str(e)}
+
+@app.get("/api/open-native-excel")
+async def open_native_excel():
+    try:
+        # ระบุ Path ไฟล์ Excel ของพี่ (สมมติว่าชื่อ sheets_project.xlsx และอยู่ในโฟลเดอร์เดียวกัน)
+        file_path = os.path.abspath("sheets_project.xlsx") 
+        
+        # 🎯 ใช้ sys.platform เพื่อเช็คระบบปฏิบัติการ
+        if sys.platform.startswith('darwin'):       # macOS
+            subprocess.call(('open', file_path))
+        elif sys.platform.startswith('win'):        # Windows
+            os.startfile(file_path)
+        else:                                       # linux
+            subprocess.call(('xdg-open', file_path))
+            
+        return {"status": "success", "message": "เปิด Excel สำเร็จแล้ว ไปแก้ไฟล์ได้เลย!"}
+    except Exception as e:
+        import traceback
+        print(traceback.format_exc()) # ปริ้นท์ Error แบบเต็มๆ ใน Console เผื่อติดตรงอื่น
+        return {"status": "error", "message": str(e)}
+
 
 if __name__ == "__main__":
     import uvicorn

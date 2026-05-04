@@ -57,6 +57,7 @@ export default function Navbar() {
                     >
                         Cash Flow
                     </Link>
+
                 </div>
             </nav>
         </div>

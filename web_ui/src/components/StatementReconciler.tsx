@@ -27,6 +27,7 @@ interface MatchedItem {
     is_processed: boolean;
     check_passed_date: string;
     ac_no: string;
+    print_no: string;
     selected?: boolean; // เอาไว้เช็คว่าลูกค้าติ๊กเลือกหรือเปล่า
     [key: string]: any; // เผื่อมีพิกัด (temp_coords) แนบมาด้วย
 }
@@ -210,7 +211,7 @@ export default function StatementReconciler({ onSuccess }: StatementReconcilerPr
                             <TableHead>
                                 <TableRow>
                                     <TableCell sx={{ color: T.muted }}>เลือก</TableCell>
-                                    <TableCell sx={{ color: T.muted }}>Invoice ID</TableCell>
+                                    <TableCell sx={{ color: T.muted }}>เลขที่พิมพ์</TableCell>
                                     <TableCell sx={{ color: T.muted }}>PV No.</TableCell>
                                     <TableCell sx={{ color: T.muted }}>เลขที่บัญชี</TableCell>
                                     <TableCell sx={{ color: T.muted }}>รายละเอียด</TableCell>
@@ -229,7 +230,7 @@ export default function StatementReconciler({ onSuccess }: StatementReconcilerPr
                                                 sx={{ color: T.accent3, '&.Mui-checked': { color: T.accent3 } }}
                                             />
                                         </TableCell>
-                                        <TableCell sx={{ color: T.text }}>{item.invoice_id}</TableCell>
+                                        <TableCell sx={{ color: T.text }}>{item.print_no}</TableCell>
                                         <TableCell sx={{ color: T.text }}>{item.pv_no}</TableCell>
                                         <TableCell sx={{ color: T.text, fontWeight: 'bold'}}>{item.ac_no || '-'}</TableCell>
                                         <TableCell sx={{ color: T.text }}>{item.details}</TableCell>

@@ -64,7 +64,7 @@ def get_db_transactions():
         cur = conn.cursor()
         
         query = """
-            SELECT check_passed_date, amount, details, receiver, ac_no, id, pv_no 
+            SELECT check_passed_date, amount, details, receiver, ac_no, id, pv_no, print_no
             FROM invoices 
             WHERE is_processed = false 
             AND amount IS NOT NULL 
@@ -87,7 +87,8 @@ def get_db_transactions():
                 "receiver": str(r[3] or ""),
                 "ac_no": str(r[4] or ""),  
                 "invoice_id": r[5], 
-                "pv_no": str(r[6] or "") 
+                "pv_no": str(r[6] or ""),
+                "print_no": str(r[7] or "")
             })
         
         cur.close()
