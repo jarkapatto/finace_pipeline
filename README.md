@@ -1,12 +1,15 @@
 # 🏦 Smart Bank Reconciliation & Cash Flow Dashboard
 
-ระบบจัดการกระแสเงินสด (Cash Flow) และกระทบยอดบัญชีธนาคารอัตโนมัติ (Bank Reconciliation) แบบ Full-Stack ที่ขับเคลื่อนด้วย **AI (Google Gemini)** เพื่อลดงาน Data Entry และเพิ่มความแม่นยำในการทำบัญชี
+ระบบจัดการกระแสเงินสด (Cash Flow) และกระทบยอดบัญชีธนาคารอัตโนมัติ (Bank Reconciliation) แบบ Full-Stack ที่ขับเคลื่อนด้วย **AI Vision** เพื่อลดงาน Data Entry และเพิ่มความแม่นยำในการทำบัญชี
 
 ## ✨ Features (ฟีเจอร์หลัก)
 
 ### 🤖 AI-Powered PDF Reconciliation
-* **Auto-Matching:** ใช้ AI (Gemini Vision) กวาดสายตาอ่าน Statement รูปแบบ PDF และจับคู่ยอดเงิน/วันที่ กับข้อมูล Invoice ใน Database อัตโนมัติ
-* **Smart PDF Annotation:** ระบบจะสร้าง PDF ไฟล์ใหม่ พร้อมวาด **"เครื่องหมายถูกสีเขียว ✅"** และพิมพ์รายละเอียดผู้รับเงิน (`details` + `receiver`) ลงในบรรทัดที่ยอดเงินตรงกัน (รองรับการตัดบรรทัดอัตโนมัติเมื่อข้อความยาว)
+* **Smart OCR (via OpenRouter):** ผสานการทำงานกับ AI Vision ระดับท็อป (เช่น Qwen 2 VL, Gemini 2.0 Exp, Claude 3.5 Sonnet) ผ่าน OpenRouter API เพื่ออ่านข้อมูล Bank Statement รูปแบบ PDF และสกัดยอดเงิน/วันที่/เลขเช็ค ให้ออกมาเป็นโครงสร้าง JSON แบบแม่นยำ 100%
+* **Row Signature Anti-Duplicate:** ระบบ "สแกนลายนิ้วมือบรรทัด" อัจฉริยะ ป้องกันบั๊กยอดเงินซ้ำกัน (แฝดเทียม) และรองรับเคสที่ลูกค้าสแกนเอกสารหน้าเดิมมาซ้ำซ้อน (แฝดแท้) โดยวิเคราะห์บริบทข้อความทั้งบรรทัดและยอดคงเหลือ
+* **Smart PDF Annotation:** สแกนหาพิกัดและวาด **"เครื่องหมายถูกสีเขียว ✅"** พร้อมประทับตราข้อความลงบน PDF อัตโนมัติ 
+  * รองรับ Custom Font ภาษาไทยตัวหนา (Bold `.ttf`) พร้อมขอบเรืองแสงสีขาว (White Stroke) เพื่อให้อ่านง่ายทะลุลายนํ้าธนาคาร
+  * ระบบ Auto-wrapping และ Dynamic Bounding Box รองรับข้อความรายละเอียดที่ยาวหลายบรรทัดโดยไม่เกิด Error
 
 ### 📊 Cash Flow Matrix Table
 * **Matrix Dashboard:** ตารางวิเคราะห์กระแสเงินสดรายบัญชีแบบ Real-time พร้อมคำนวณยอดยกมาและยอดคงเหลือ (Projected Balance) ล่วงหน้า
@@ -23,7 +26,7 @@
 ## 🛠️ Tech Stack (เครื่องมือที่ใช้)
 
 **Frontend (หน้าบ้าน)**
-* Next.js / React
+* [Next.js](https://nextjs.org/) / React
 * Tailwind CSS (Styling & Responsive)
 * Material-UI (MUI) DataGrid
 * TypeScript
@@ -34,7 +37,7 @@
 * SQLAlchemy (ORM)
 * PostgreSQL (Database)
 * PyMuPDF / `fitz` (PDF Manipulation)
-* Google Generative AI (Gemini)
+* OpenAI SDK (Configured for OpenRouter integration)
 
 ---
 
@@ -44,22 +47,24 @@
 ├── backend/
 │   ├── main.py                     # API Routes หลัก (เช่น /api/banks)
 │   ├── models.py                   # โครงสร้าง Database (SQLAlchemy)
-│   └── reconcile_statement.py      # สคริปต์ AI สำหรับสแกนและขีดถูกลงใน PDF
+│   └── reconcile_statement.py      # สคริปต์ AI สำหรับสแกน สกัดข้อมูล และวาด PDF
 │
 ├── frontend/
 │   ├── src/app/page.tsx            # หน้า Dashboard Matrix กระแสเงินสด
 │   └── src/components/
 │       ├── SearchableAccountSelect.tsx # Component กล่องค้นหาบัญชี
 │       └── InvoiceColumns.tsx          # ตั้งค่าคอลัมน์และผสาน Search Component เข้า DataGrid
-
 🚀 Getting Started (วิธีติดตั้งและรันโปรเจกต์)
 1. ฝั่ง Backend (Python)
-ติดตั้ง Dependencies:
+เข้าไปที่โฟลเดอร์ backend แล้วติดตั้ง Dependencies:
 
 Bash
-pip install fastapi uvicorn sqlalchemy psycopg2-binary pymupdf google-generativeai
-ตั้งค่า Database และ Google API Key ในระบบ
+pip install fastapi uvicorn sqlalchemy psycopg2-binary pymupdf openai
+ตั้งค่า Environment Variables (สร้างไฟล์ .env):
 
+ข้อมูลโค้ด
+OPENROUTER_API_KEY=your_openrouter_api_key_here
+DATABASE_URL=postgresql://user:password@localhost/dbname
 รันเซิร์ฟเวอร์ FastAPI:
 
 Bash
@@ -71,7 +76,9 @@ uvicorn main:app --reload
 
 Bash
 npm install
+# หรือ yarn install
 รันระบบหน้าบ้าน:
 
 Bash
 npm run dev
+ระบบจะพร้อมใช้งานที่ http://localhost:3000
