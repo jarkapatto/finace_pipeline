@@ -100,11 +100,11 @@ npm run dev
 Frontend (.env): ห้ามใช้ localhost หรือโดเมนสมมติที่เครื่อง Client ไม่รู้จัก ให้ใช้ IP จริงหรือโดเมนจริงของเซิร์ฟเวอร์ และต้องมี http:// หรือ https:// เสมอ
 
 ข้อมูลโค้ด
-NEXT_PUBLIC_API_URL=[http://192.168.99.171](http://192.168.99.171)
+NEXT_PUBLIC_API_URL=[http://192.168.00.000](http://192.168.00.000)
 Backend (.env): ตั้งค่า CORS อนุญาต IP ของเครื่อง Frontend
 
 ข้อมูลโค้ด
-ALLOWED_ORIGIN=[http://192.168.99.171](http://192.168.99.171)
+ALLOWED_ORIGIN=[http://192.168.00.000](http://192.168.00.000)
 2. รันระบบด้วย PM2
 ติดตั้ง PM2 (ถ้ายังไม่มี): npm install -g pm2
 
